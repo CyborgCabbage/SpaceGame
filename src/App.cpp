@@ -10,14 +10,14 @@ App::App(int argc, char **argv): m_window(nullptr, &SDL_DestroyWindow), m_gpuDev
 }
 
 SDL_AppResult App::Init() {
-    SDL_SetAppMetadata("Codotaku SDL", "1.0.0", "com.codotaku.codotakusdl");
+    SDL_SetAppMetadata("Space Game", "0.1.0", "com.finlaylaidlaw.spacegame");
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to initialize SDL: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
-    m_window.reset(SDL_CreateWindow("Codotaku SDL", 800, 600, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    m_window.reset(SDL_CreateWindow("Space Game", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
     if (!m_window) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
@@ -34,7 +34,7 @@ SDL_AppResult App::Init() {
     for (auto const &supportedGpuDrivers: gpuDrivers)
         SDL_Log("    %s", supportedGpuDrivers.c_str());
 
-    const std::array<std::string, 0> preferredGpuDrivers{};
+    const std::array<std::string, 0> preferredGpuDrivers{ };
 
     std::string preferredDriver;
 
@@ -123,8 +123,7 @@ SDL_AppResult App::OnRender() const {
                 .store_op = SDL_GPU_STOREOP_STORE,
             }
         };
-        const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(),
-                                                       nullptr);
+        const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(), nullptr);
         SDL_EndGPURenderPass(renderPass);
     }
 
