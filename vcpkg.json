@@ -2,6 +2,7 @@
   "name": "space-game",
   "version": "1.0.0",
   "dependencies": [
+    "glm",
     {
       "name": "sdl3",
       "features": [
@@ -10,6 +11,6 @@
     },
     "sdl3-image",
     "sdl3-ttf",
-    "glm"
+    "sdl3-shadercross"
   ]
 }

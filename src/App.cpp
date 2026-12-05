@@ -4,9 +4,42 @@
 #include <string>
 #include <vector>
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_gpu.h>
 #include <glm/glm.hpp>
+#include <span>
+#include <SDL3_shadercross/SDL_shadercross.h>
 
-App::App(int argc, char **argv): m_window(nullptr, &SDL_DestroyWindow), m_gpuDevice(nullptr, &SDL_DestroyGPUDevice) {
+const char* shaderSource = R"(
+/* vertex attributes go here to input to the vertex shader */
+struct vs_in {
+    float3 position_local : POS;
+};
+
+/* outputs from vertex shader go here. can be interpolated to pixel shader */
+struct vs_out {
+    float4 position_clip : SV_POSITION; // required output of VS
+};
+
+vs_out vs_main(vs_in input) {
+  vs_out output = (vs_out)0; // zero the memory first
+  output.position_clip = float4(input.position_local, 1.0);
+  return output;
+}
+
+float4 ps_main(vs_out input) : SV_TARGET {
+  return float4( 1.0, 0.0, 1.0, 1.0 ); // must return an RGBA colour
+}
+)";
+
+App::App(int argc, char **argv): 
+    m_window(nullptr, &SDL_DestroyWindow), 
+    m_gpuDevice(nullptr, &SDL_DestroyGPUDevice), 
+    m_graphicsPipeline(nullptr) {
+}
+
+App::~App()
+{
+    SDL_ReleaseGPUGraphicsPipeline(m_gpuDevice.get(), m_graphicsPipeline);
 }
 
 SDL_AppResult App::Init() {
@@ -68,11 +101,70 @@ SDL_AppResult App::Init() {
         presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
 
     SDL_SetGPUSwapchainParameters(m_gpuDevice.get(), m_window.get(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
-
+    
     if (!SDL_ShowWindow(m_window.get())) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
+    // Color Targets
+    SDL_GPUColorTargetDescription colorTargetDesc{
+        .format = SDL_GetGPUSwapchainTextureFormat(m_gpuDevice.get(), m_window.get()),
+        .blend_state = {}
+    };
+    
+    // Shader
+    SDL_ShaderCross_HLSL_Info vertexHlslInfo{
+        .source = shaderSource,
+        .entrypoint = "vs_main",
+        .shader_stage = SDL_SHADERCROSS_SHADERSTAGE_VERTEX
+    };
+    size_t byteCodeSize;
+    Uint8* byteCodeBuffer = (Uint8*)SDL_ShaderCross_CompileSPIRVFromHLSL(&vertexHlslInfo, &byteCodeSize);//TODO: Free
+    SDL_ShaderCross_SPIRV_Info vertexSpirvInfo{
+        .bytecode = byteCodeBuffer,
+        .bytecode_size = byteCodeSize,
+        .entrypoint = "main",
+        .shader_stage = SDL_SHADERCROSS_SHADERSTAGE_VERTEX
+    };
+    SDL_ShaderCross_GraphicsShaderMetadata* metadata = SDL_ShaderCross_ReflectGraphicsSPIRV(byteCodeBuffer, byteCodeSize, SDL_PropertiesID{});
+    SDL_GPUShader* vertexShader = SDL_ShaderCross_CompileGraphicsShaderFromSPIRV(m_gpuDevice.get(), &vertexSpirvInfo, &metadata->resource_info, SDL_PropertiesID{});
+    SDL_free(byteCodeBuffer);
+    SDL_GPUShader* fragmentShader{};
+
+    // Vertex buffers
+    std::span<SDL_GPUVertexBufferDescription> vertexBufferDesc{};
+    std::span<SDL_GPUVertexAttribute> vertexAttributes{};
+
+    // Pipeline
+    SDL_GPUGraphicsPipelineCreateInfo info{
+        .vertex_shader = vertexShader,
+        .fragment_shader = fragmentShader,
+        .vertex_input_state = SDL_GPUVertexInputState{
+            .vertex_buffer_descriptions = vertexBufferDesc.data(),
+            .num_vertex_buffers = (Uint32)vertexBufferDesc.size(),
+            .vertex_attributes = vertexAttributes.data(),
+            .num_vertex_attributes = (Uint32)vertexAttributes.size(),
+        },
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .rasterizer_state = SDL_GPURasterizerState{
+            .fill_mode = SDL_GPU_FILLMODE_FILL,
+            .cull_mode = SDL_GPU_CULLMODE_NONE,//TODO: Change to backface
+            .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
+            .enable_depth_bias = false,
+            .enable_depth_clip = false,
+        },
+        .multisample_state = SDL_GPUMultisampleState{
+            .sample_count = SDL_GPU_SAMPLECOUNT_1,
+            .enable_alpha_to_coverage = false,
+        },
+        .depth_stencil_state = {},
+        .target_info = SDL_GPUGraphicsPipelineTargetInfo{
+            .color_target_descriptions = &colorTargetDesc,
+            .num_color_targets = 1,
+            .has_depth_stencil_target = false,
+        }
+    };
+    m_graphicsPipeline = SDL_CreateGPUGraphicsPipeline(m_gpuDevice.get(), &info);
 
     return SDL_APP_CONTINUE;
 }
@@ -118,12 +210,14 @@ SDL_AppResult App::OnRender() const {
         const std::array colorTargetInfos{
             SDL_GPUColorTargetInfo{
                 .texture = swapchainTexture,
-                .clear_color = (SDL_FColor){1.0f, 0.0f, 0.0f, 1.0f},
+                .clear_color = SDL_FColor{0.0f, 0.1f, 0.2f, 1.0f},
                 .load_op = SDL_GPU_LOADOP_CLEAR,
                 .store_op = SDL_GPU_STOREOP_STORE,
             }
         };
         const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(), nullptr);
+        SDL_BindGPUGraphicsPipeline(renderPass, m_graphicsPipeline);
+        SDL_DrawGPUPrimitives(renderPass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(renderPass);
     }
 

@@ -7,6 +7,7 @@
 class App {
 public:
     App(int argc, char **argv);
+    ~App();
 
     SDL_AppResult Init();
 
@@ -23,6 +24,7 @@ public:
 private:
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> m_window;
     std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> m_gpuDevice;
+    SDL_GPUGraphicsPipeline* m_graphicsPipeline;
 
     SDL_AppResult OnQuit() const;
 
