@@ -22,13 +22,18 @@ public:
     };
 
 private:
-    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> m_window;
-    std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> m_gpuDevice;
-    SDL_GPUGraphicsPipeline* m_graphicsPipeline;
+    std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window;
+    std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> device;
+    SDL_GPUGraphicsPipeline* graphicsPipeline;
+    SDL_GPUBuffer* vertexBuffer;
+    SDL_GPUTransferBuffer* transferBuffer;
+    bool copied;
 
     SDL_AppResult OnQuit() const;
 
-    SDL_AppResult OnRender() const;
+    SDL_AppResult OnRender();
 
     SDL_AppResult OnUpdate();
 };
+
+void CompileShader(SDL_GPUShader*& vertexShader);

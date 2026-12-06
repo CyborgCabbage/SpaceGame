@@ -31,15 +31,41 @@ float4 ps_main(vs_out input) : SV_TARGET {
 }
 )";
 
+struct Vertex {
+    glm::vec3 pos;
+};
+
+SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage stage, const char* entryPoint)
+{
+    SDL_ShaderCross_HLSL_Info vertexHlslInfo{
+        .source = shaderSource,
+        .entrypoint = entryPoint,
+        .shader_stage = stage
+    };
+    size_t byteCodeSize;
+    Uint8* byteCodeBuffer = (Uint8*)SDL_ShaderCross_CompileSPIRVFromHLSL(&vertexHlslInfo, &byteCodeSize);//TODO: Free
+    SDL_ShaderCross_SPIRV_Info vertexSpirvInfo{
+        .bytecode = byteCodeBuffer,
+        .bytecode_size = byteCodeSize,
+        .entrypoint = entryPoint,
+        .shader_stage = stage
+    };
+    SDL_ShaderCross_GraphicsShaderMetadata* metadata = SDL_ShaderCross_ReflectGraphicsSPIRV(byteCodeBuffer, byteCodeSize, SDL_PropertiesID{});
+    SDL_GPUShader* vertexShader = SDL_ShaderCross_CompileGraphicsShaderFromSPIRV(device, &vertexSpirvInfo, &metadata->resource_info, SDL_PropertiesID{});
+    SDL_free(byteCodeBuffer);
+    return vertexShader;
+}
+
 App::App(int argc, char **argv): 
-    m_window(nullptr, &SDL_DestroyWindow), 
-    m_gpuDevice(nullptr, &SDL_DestroyGPUDevice), 
-    m_graphicsPipeline(nullptr) {
+    window(nullptr, &SDL_DestroyWindow), 
+    device(nullptr, &SDL_DestroyGPUDevice), 
+    graphicsPipeline(nullptr),
+    copied(false) {
 }
 
 App::~App()
 {
-    SDL_ReleaseGPUGraphicsPipeline(m_gpuDevice.get(), m_graphicsPipeline);
+    SDL_ReleaseGPUGraphicsPipeline(device.get(), graphicsPipeline);
 }
 
 SDL_AppResult App::Init() {
@@ -50,8 +76,8 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
-    m_window.reset(SDL_CreateWindow("Space Game", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
-    if (!m_window) {
+    window.reset(SDL_CreateWindow("Space Game", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    if (!window) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
@@ -67,7 +93,7 @@ SDL_AppResult App::Init() {
     for (auto const &supportedGpuDrivers: gpuDrivers)
         SDL_Log("    %s", supportedGpuDrivers.c_str());
 
-    const std::array<std::string, 0> preferredGpuDrivers{ };
+    const std::array<std::string, 1> preferredGpuDrivers{ "vulkan" };
 
     std::string preferredDriver;
 
@@ -79,62 +105,80 @@ SDL_AppResult App::Init() {
         }
     }
 
-    m_gpuDevice.reset(SDL_CreateGPUDevice(
+    device.reset(SDL_CreateGPUDevice(
         SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_DXIL | SDL_GPU_SHADERFORMAT_MSL, true,
         preferredDriver.size() ? preferredDriver.c_str() : nullptr));
 
-    if (!m_gpuDevice) {
+    if (!device) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create GPU device: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
-    SDL_Log("Selected GPU driver: %s", SDL_GetGPUDeviceDriver(m_gpuDevice.get()));
+    SDL_Log("Selected GPU driver: %s", SDL_GetGPUDeviceDriver(device.get()));
 
-    if (!SDL_ClaimWindowForGPUDevice(m_gpuDevice.get(), m_window.get())) {
+    if (!SDL_ClaimWindowForGPUDevice(device.get(), window.get())) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to claim window for GPU device: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
     SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
 
-    if (SDL_WindowSupportsGPUPresentMode(m_gpuDevice.get(), m_window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
+    if (SDL_WindowSupportsGPUPresentMode(device.get(), window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
         presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
 
-    SDL_SetGPUSwapchainParameters(m_gpuDevice.get(), m_window.get(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
+    SDL_SetGPUSwapchainParameters(device.get(), window.get(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
     
-    if (!SDL_ShowWindow(m_window.get())) {
+    if (!SDL_ShowWindow(window.get())) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
     // Color Targets
     SDL_GPUColorTargetDescription colorTargetDesc{
-        .format = SDL_GetGPUSwapchainTextureFormat(m_gpuDevice.get(), m_window.get()),
+        .format = SDL_GetGPUSwapchainTextureFormat(device.get(), window.get()),
         .blend_state = {}
     };
     
     // Shader
-    SDL_ShaderCross_HLSL_Info vertexHlslInfo{
-        .source = shaderSource,
-        .entrypoint = "vs_main",
-        .shader_stage = SDL_SHADERCROSS_SHADERSTAGE_VERTEX
-    };
-    size_t byteCodeSize;
-    Uint8* byteCodeBuffer = (Uint8*)SDL_ShaderCross_CompileSPIRVFromHLSL(&vertexHlslInfo, &byteCodeSize);//TODO: Free
-    SDL_ShaderCross_SPIRV_Info vertexSpirvInfo{
-        .bytecode = byteCodeBuffer,
-        .bytecode_size = byteCodeSize,
-        .entrypoint = "main",
-        .shader_stage = SDL_SHADERCROSS_SHADERSTAGE_VERTEX
-    };
-    SDL_ShaderCross_GraphicsShaderMetadata* metadata = SDL_ShaderCross_ReflectGraphicsSPIRV(byteCodeBuffer, byteCodeSize, SDL_PropertiesID{});
-    SDL_GPUShader* vertexShader = SDL_ShaderCross_CompileGraphicsShaderFromSPIRV(m_gpuDevice.get(), &vertexSpirvInfo, &metadata->resource_info, SDL_PropertiesID{});
-    SDL_free(byteCodeBuffer);
-    SDL_GPUShader* fragmentShader{};
+    SDL_GPUShader* vertexShader = CompileShader(device.get(), SDL_SHADERCROSS_SHADERSTAGE_VERTEX, "vs_main");
+    SDL_GPUShader* fragmentShader = CompileShader(device.get(), SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT, "ps_main");
 
     // Vertex buffers
-    std::span<SDL_GPUVertexBufferDescription> vertexBufferDesc{};
-    std::span<SDL_GPUVertexAttribute> vertexAttributes{};
-
+    std::array<SDL_GPUVertexBufferDescription, 1> vertexBufferDesc{
+        SDL_GPUVertexBufferDescription{
+            .slot = 0,
+            .pitch = sizeof(Vertex),
+            .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
+        }
+    };
+    std::array<SDL_GPUVertexAttribute, 1> vertexAttributes{
+        SDL_GPUVertexAttribute{
+            .location = 0,
+            .buffer_slot = 0,
+            .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+            .offset = 0,
+        }
+    };
+    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
+        .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+        .size = sizeof(Vertex) * 4,
+    };
+    vertexBuffer = SDL_CreateGPUBuffer(device.get(), &vertexBufferCreateInfo);
+    SDL_GPUTransferBufferCreateInfo transferBufferCreateInfo{
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+        .size = sizeof(Vertex) * 4,
+    };
+    transferBuffer = SDL_CreateGPUTransferBuffer(device.get(), &transferBufferCreateInfo);
+    void* transferDataPtr = SDL_MapGPUTransferBuffer(
+        device.get(),
+        transferBuffer,
+        false
+    );
+    auto* transferData = (Vertex*)transferDataPtr;
+    transferData[0] = Vertex{ .pos = { -0.5, -0.5, 0 } };
+    transferData[1] = Vertex{ .pos = { -0.5, 0.5, 0 } };
+    transferData[2] = Vertex{ .pos = { 0.5, -0.5, 0 } };
+    transferData[3] = Vertex{ .pos = { 0.5, 0.5, 0 } };
+    SDL_UnmapGPUTransferBuffer(device.get(), transferBuffer);
     // Pipeline
     SDL_GPUGraphicsPipelineCreateInfo info{
         .vertex_shader = vertexShader,
@@ -145,7 +189,7 @@ SDL_AppResult App::Init() {
             .vertex_attributes = vertexAttributes.data(),
             .num_vertex_attributes = (Uint32)vertexAttributes.size(),
         },
-        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST,
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP,
         .rasterizer_state = SDL_GPURasterizerState{
             .fill_mode = SDL_GPU_FILLMODE_FILL,
             .cull_mode = SDL_GPU_CULLMODE_NONE,//TODO: Change to backface
@@ -164,7 +208,7 @@ SDL_AppResult App::Init() {
             .has_depth_stencil_target = false,
         }
     };
-    m_graphicsPipeline = SDL_CreateGPUGraphicsPipeline(m_gpuDevice.get(), &info);
+    graphicsPipeline = SDL_CreateGPUGraphicsPipeline(device.get(), &info);
 
     return SDL_APP_CONTINUE;
 }
@@ -182,26 +226,47 @@ SDL_AppResult App::Event(const SDL_Event *event) {
         case SDL_EVENT_QUIT:
             return OnQuit();
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-            if (SDL_GetWindowID(m_window.get()) == event->window.windowID)
+            if (SDL_GetWindowID(window.get()) == event->window.windowID)
                 return OnQuit();
         default: return SDL_APP_CONTINUE;
     }
 }
 
 void App::Quit(SDL_AppResult result) const {
-    SDL_WaitForGPUIdle(m_gpuDevice.get());
-    SDL_ReleaseWindowFromGPUDevice(m_gpuDevice.get(), m_window.get());
+    SDL_WaitForGPUIdle(device.get());
+    SDL_ReleaseWindowFromGPUDevice(device.get(), window.get());
 }
 
 SDL_AppResult App::OnQuit() const {
     return SDL_APP_SUCCESS;
 }
 
-SDL_AppResult App::OnRender() const {
-    auto commandBuffer = SDL_AcquireGPUCommandBuffer(m_gpuDevice.get());
-
+SDL_AppResult App::OnRender() {
+    auto commandBuffer = SDL_AcquireGPUCommandBuffer(device.get());
+    // Copy Pass
+    if (!copied) {
+        copied = true;
+        auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
+        SDL_GPUTransferBufferLocation source{
+            .transfer_buffer = transferBuffer,
+            .offset = 0,
+        };
+        SDL_GPUBufferRegion destination{
+            .buffer = vertexBuffer,
+            .offset = 0,
+            .size = sizeof(Vertex) * 4,
+        };
+        SDL_UploadToGPUBuffer(
+            copyPass,
+            &source,
+            &destination,
+            false
+        );
+        SDL_EndGPUCopyPass(copyPass);
+    }
+    // Remder Pass
     SDL_GPUTexture *swapchainTexture{};
-    if (!SDL_WaitAndAcquireGPUSwapchainTexture(commandBuffer, m_window.get(), &swapchainTexture, nullptr, nullptr)) {
+    if (!SDL_WaitAndAcquireGPUSwapchainTexture(commandBuffer, window.get(), &swapchainTexture, nullptr, nullptr)) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to acquire swapchain texture: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
@@ -216,8 +281,15 @@ SDL_AppResult App::OnRender() const {
             }
         };
         const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(), nullptr);
-        SDL_BindGPUGraphicsPipeline(renderPass, m_graphicsPipeline);
-        SDL_DrawGPUPrimitives(renderPass, 3, 1, 0, 0);
+        SDL_BindGPUGraphicsPipeline(renderPass, graphicsPipeline);
+        std::array<SDL_GPUBufferBinding, 1> binding{
+            SDL_GPUBufferBinding{
+                .buffer = vertexBuffer,
+                .offset = 0,
+            }
+        };
+        SDL_BindGPUVertexBuffers(renderPass, 0, binding.data(), binding.size());
+        SDL_DrawGPUPrimitives(renderPass, 4, 1, 0, 0);
         SDL_EndGPURenderPass(renderPass);
     }
 
