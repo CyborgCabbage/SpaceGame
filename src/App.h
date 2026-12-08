@@ -3,6 +3,9 @@
 #include <SDL3/SDL_gpu.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_log.h>
+#include <SDL3/SDL_stdinc.h>
+#include <glm/vec2.hpp>
+#include <vector>
 
 class App {
 public:
@@ -25,15 +28,15 @@ private:
     std::unique_ptr<SDL_Window, decltype(&SDL_DestroyWindow)> window;
     std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> device;
     SDL_GPUGraphicsPipeline* graphicsPipeline;
-    SDL_GPUBuffer* vertexBuffer;
-    SDL_GPUTransferBuffer* transferBuffer;
-    bool copied;
+    Uint64 worldTime;
+    std::vector<glm::vec2> points;
+    float GetWorldSeconds() const;
 
     SDL_AppResult OnQuit() const;
 
-    SDL_AppResult OnRender();
+    SDL_AppResult OnRender(float dt);
 
-    SDL_AppResult OnUpdate();
+    SDL_AppResult OnUpdate(float dt);
 };
 
 void CompileShader(SDL_GPUShader*& vertexShader);

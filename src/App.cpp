@@ -3,11 +3,18 @@
 #include <array>
 #include <string>
 #include <vector>
+#include <span>
+#include <print>
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
-#include <glm/glm.hpp>
-#include <span>
 #include <SDL3_shadercross/SDL_shadercross.h>
+
+#define GLM_ENABLE_EXPERIMENTAL
+#include <glm/glm.hpp>
+#include <glm/gtx/vector_angle.hpp>
+#include <glm/gtx/perpendicular.hpp>
+#include <glm/gtx/string_cast.hpp>
 
 const char* shaderSource = R"(
 /* vertex attributes go here to input to the vertex shader */
@@ -58,9 +65,12 @@ SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage 
 
 App::App(int argc, char **argv): 
     window(nullptr, &SDL_DestroyWindow), 
-    device(nullptr, &SDL_DestroyGPUDevice), 
+    device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
-    copied(false) {
+    worldTime(0) {
+    for (size_t i = 0; i < 1024; i++) {
+        points.push_back({ i, 10.0f * sin(i * 6.28f / 1024.0f * 4.0f )});
+    }
 }
 
 App::~App()
@@ -76,7 +86,7 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
-    window.reset(SDL_CreateWindow("Space Game", 1280, 720, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    window.reset(SDL_CreateWindow("Space Game", 1920, 1000, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
     if (!window) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
@@ -158,27 +168,6 @@ SDL_AppResult App::Init() {
             .offset = 0,
         }
     };
-    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
-        .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-        .size = sizeof(Vertex) * 4,
-    };
-    vertexBuffer = SDL_CreateGPUBuffer(device.get(), &vertexBufferCreateInfo);
-    SDL_GPUTransferBufferCreateInfo transferBufferCreateInfo{
-        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-        .size = sizeof(Vertex) * 4,
-    };
-    transferBuffer = SDL_CreateGPUTransferBuffer(device.get(), &transferBufferCreateInfo);
-    void* transferDataPtr = SDL_MapGPUTransferBuffer(
-        device.get(),
-        transferBuffer,
-        false
-    );
-    auto* transferData = (Vertex*)transferDataPtr;
-    transferData[0] = Vertex{ .pos = { -0.5, -0.5, 0 } };
-    transferData[1] = Vertex{ .pos = { -0.5, 0.5, 0 } };
-    transferData[2] = Vertex{ .pos = { 0.5, -0.5, 0 } };
-    transferData[3] = Vertex{ .pos = { 0.5, 0.5, 0 } };
-    SDL_UnmapGPUTransferBuffer(device.get(), transferBuffer);
     // Pipeline
     SDL_GPUGraphicsPipelineCreateInfo info{
         .vertex_shader = vertexShader,
@@ -191,7 +180,7 @@ SDL_AppResult App::Init() {
         },
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP,
         .rasterizer_state = SDL_GPURasterizerState{
-            .fill_mode = SDL_GPU_FILLMODE_FILL,
+            .fill_mode = SDL_GPU_FILLMODE_LINE,
             .cull_mode = SDL_GPU_CULLMODE_NONE,//TODO: Change to backface
             .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
             .enable_depth_bias = false,
@@ -210,13 +199,19 @@ SDL_AppResult App::Init() {
     };
     graphicsPipeline = SDL_CreateGPUGraphicsPipeline(device.get(), &info);
 
+    worldTime = SDL_GetTicksNS();
+
     return SDL_APP_CONTINUE;
 }
 
 SDL_AppResult App::Iterate() {
-    if (const auto result = OnUpdate(); result != SDL_APP_CONTINUE)
+    auto newWorldTime = SDL_GetTicksNS();
+    auto deltaNS = newWorldTime - worldTime;
+    worldTime = newWorldTime;
+    float dt = deltaNS / (float) SDL_NS_PER_SECOND;
+    if (const auto result = OnUpdate(dt); result != SDL_APP_CONTINUE)
         return result;
-    if (const auto result = OnRender(); result != SDL_APP_CONTINUE)
+    if (const auto result = OnRender(dt); result != SDL_APP_CONTINUE)
         return result;
     return SDL_APP_CONTINUE;
 }
@@ -237,33 +232,67 @@ void App::Quit(SDL_AppResult result) const {
     SDL_ReleaseWindowFromGPUDevice(device.get(), window.get());
 }
 
+float App::GetWorldSeconds() const
+{
+    return worldTime / (double) SDL_NS_PER_SECOND;
+}
+
 SDL_AppResult App::OnQuit() const {
     return SDL_APP_SUCCESS;
 }
 
-SDL_AppResult App::OnRender() {
+SDL_AppResult App::OnRender(float dt) {
     auto commandBuffer = SDL_AcquireGPUCommandBuffer(device.get());
-    // Copy Pass
-    if (!copied) {
-        copied = true;
-        auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
-        SDL_GPUTransferBufferLocation source{
-            .transfer_buffer = transferBuffer,
-            .offset = 0,
-        };
-        SDL_GPUBufferRegion destination{
-            .buffer = vertexBuffer,
-            .offset = 0,
-            .size = sizeof(Vertex) * 4,
-        };
-        SDL_UploadToGPUBuffer(
-            copyPass,
-            &source,
-            &destination,
-            false
-        );
-        SDL_EndGPUCopyPass(copyPass);
+    // Create river mesh
+    std::vector<Vertex> vertices;
+    for (Uint32 i = 0; i < points.size(); i++) {
+        glm::vec2 dir{};
+        if (i > 0) {
+            dir += glm::normalize(points[i] - points[i - 1]);
+        }
+        if (i + 1 < points.size()) {
+            dir += glm::normalize(points[i + 1] - points[i]);
+        }
+        dir = glm::normalize(dir);
+        glm::vec2 normal(dir.y, -dir.x);
+        auto leftPoint = points[i] + normal;
+        vertices.push_back(Vertex{ .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.02f - glm::vec3{ 1.0f, 0.0f, 0.0f} });
+        auto rightPoint = points[i] - normal;
+        vertices.push_back(Vertex{ .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.02f - glm::vec3{ 1.0f, 0.0f, 0.0f } });
     }
+    Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
+    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
+        .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
+        .size = bytes
+    };
+    auto* vertexBuffer = SDL_CreateGPUBuffer(device.get(), &vertexBufferCreateInfo);
+    // Create transfer buffer
+    SDL_GPUTransferBufferCreateInfo transferBufferCreateInfo{
+        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
+        .size = bytes
+    };
+    auto* transferBuffer = SDL_CreateGPUTransferBuffer(device.get(), &transferBufferCreateInfo);
+    void* transferDataPtr = SDL_MapGPUTransferBuffer(device.get(),transferBuffer,false);
+    std::memcpy(transferDataPtr, vertices.data(), sizeof(Vertex) * vertices.size());
+    SDL_UnmapGPUTransferBuffer(device.get(), transferBuffer);
+    // Copy Pass
+    auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
+    SDL_GPUTransferBufferLocation source{
+        .transfer_buffer = transferBuffer,
+        .offset = 0,
+    };
+    SDL_GPUBufferRegion destination{
+        .buffer = vertexBuffer,
+        .offset = 0,
+        .size = bytes
+    };
+    SDL_UploadToGPUBuffer(
+        copyPass,
+        &source,
+        &destination,
+        false
+    );
+    SDL_EndGPUCopyPass(copyPass);
     // Remder Pass
     SDL_GPUTexture *swapchainTexture{};
     if (!SDL_WaitAndAcquireGPUSwapchainTexture(commandBuffer, window.get(), &swapchainTexture, nullptr, nullptr)) {
@@ -289,7 +318,7 @@ SDL_AppResult App::OnRender() {
             }
         };
         SDL_BindGPUVertexBuffers(renderPass, 0, binding.data(), binding.size());
-        SDL_DrawGPUPrimitives(renderPass, 4, 1, 0, 0);
+        SDL_DrawGPUPrimitives(renderPass, vertices.size(), 1, 0, 0);
         SDL_EndGPURenderPass(renderPass);
     }
 
@@ -298,9 +327,113 @@ SDL_AppResult App::OnRender() {
         return SDL_APP_FAILURE;
     }
 
+    // Release buffers
+    SDL_ReleaseGPUTransferBuffer(device.get(), transferBuffer);
+    SDL_ReleaseGPUBuffer(device.get(), vertexBuffer);
+
     return SDL_APP_CONTINUE;
 }
 
-SDL_AppResult App::OnUpdate() {
+SDL_AppResult App::OnUpdate(float dt) {
+    /*
+    A FIRST APPROXIMATION MODEL
+    R = Bend radius
+    W = Channel width
+    A SECOND APPROXIMATION MODEL
+    s = Scalar distance downstream
+    Ω = Weighting parameter
+    Γ = Weighting parameter
+    ξ = Some distance upstream
+    First approximation of migration using local information at s
+    R_0(s) = 
+    Second approximation of migration at s
+    R_1(s) = Ω * R_0(s) + [Γ * ∫ R_0(s-ξ) * G(ξ) * dξ ] / [∫ G(ξ) * dξ]
+    G(ξ) = Weight at distance ξ upstream (α, β, γ are adjustable parameters)
+
+    FIRST MODEL
+    Ω = 0
+    G(ξ) = e^(-αξ)cos(βξ - γ)
+    Γ = 1
+
+    G. PARKER'S MODEL
+    Ω = -1
+    G(ξ) = e^(-αξ)
+    Γ = 2.5
+
+    EXPONENTIAL DECAY TERMS
+    C_f = coefficient of friction
+    D = average channel depth
+    Average velocity at f
+    V = V_0 * e^(-C_f * s / D)
+    Relative erosion rate
+    τ/τ_0 = e^(-2 * C_f * s / D)
+
+    SINUOSITY EFFECTS
+    Adjusted rate of migration
+    μ = sinuosity
+    ε = -2 / 3
+    R_1' = R_1 * μ^ε
+    */
+    constexpr float W = 2.0f;
+    constexpr float α = 0.69f * W / 4.0f;
+    constexpr float β = 3.14159f * W / 6.0f;
+    constexpr float γ = 0.0f;
+    constexpr float Ω = 0;
+    constexpr float Γ = 1;
+    float channelLength = 0.0f;
+    float downValleyLength = 0.0f;
+    std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
+    for (Uint32 i = 0; i < points.size(); i++) {
+        glm::vec2 dir{};
+        if (i > 0) {
+            dir += glm::normalize(points[i] - points[i - 1]);
+        }
+        if (i + 1 < points.size()) {
+            dir += glm::normalize(points[i + 1] - points[i]);
+        }
+        dir = glm::normalize(dir);
+        normals[i] = glm::vec2(dir.y, -dir.x);
+    }
+    std::vector<float> R_0(points.size(), 0.0f);
+    for (Uint32 i = 1; i < points.size() - 1; i++) {
+        glm::vec2 v1 = points[i] - points[i - 1];
+        glm::vec2 v2 = points[i + 1] - points[i];
+        R_0[i] = (W * glm::orientedAngle(glm::normalize(v1), glm::normalize(v2))) / (glm::length(v1) + glm::length(v2));
+        channelLength += glm::length(v1);
+        downValleyLength = std::max(downValleyLength, points[i].x);
+    }
+    float sinuosity = channelLength / downValleyLength;
+    std::vector<glm::vec2> newPoints(points.size(), glm::zero<glm::vec2>());
+    for (Uint32 i = 0; i < points.size(); i++) {
+        float sumR_0 = 0.0f;
+        float sumG = 0.0f;
+        float ξ = 0.0f;
+        for (Uint32 j = 0; j < points.size() && j < i; j++) {
+            // R_0(ξ) = mξ + c
+            float span = glm::distance(points[i - j], points[i - j - 1]);
+            glm::vec2 p0{ ξ, R_0[i - j] };
+            glm::vec2 p1{ ξ + span, R_0[i - j - 1]};
+            float m = (p0.y - p1.y) / (p0.x - p1.x);
+            float c = p0.y - m * p0.x;
+            auto G = [&](float distance) {
+                return std::exp(-α * distance) * std::cos(β * distance - γ);
+            };
+            auto R = [&](float distance) {
+                return G(distance) * ( m * distance + c);
+            };
+            Uint32 steps = 10;
+            for (Uint32 n = 0; n < steps; n++) {
+                float distance = ξ + span * (n / (float)steps);
+                sumG += G(distance);
+                sumR_0 += R(distance);
+            }
+            ξ += span;
+        }
+        float globalMigration = (sumG != 0.0f) ? sumR_0 / sumG : 0.0f;
+        float R_1 = Ω * R_0[i] + Γ * globalMigration;
+        R_1 *= std::pow(sinuosity, -2 / 3);
+        newPoints[i] = points[i] + normals[i] * R_1;
+    }
+    points = newPoints;
     return SDL_APP_CONTINUE;
 }
