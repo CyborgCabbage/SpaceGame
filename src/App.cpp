@@ -20,26 +20,32 @@ const char* shaderSource = R"(
 /* vertex attributes go here to input to the vertex shader */
 struct vs_in {
     float3 position_local : POS;
+    float3 color : COLOR;
 };
 
 /* outputs from vertex shader go here. can be interpolated to pixel shader */
 struct vs_out {
     float4 position_clip : SV_POSITION; // required output of VS
+    float3 color : COLOR;
 };
 
 vs_out vs_main(vs_in input) {
   vs_out output = (vs_out)0; // zero the memory first
   output.position_clip = float4(input.position_local, 1.0);
+  output.color = input.color;
   return output;
 }
 
 float4 ps_main(vs_out input) : SV_TARGET {
-  return float4( 1.0, 0.0, 1.0, 1.0 ); // must return an RGBA colour
+  return float4( input.color, 1.0 ); // must return an RGBA colour
 }
 )";
 
-struct Vertex {
+struct alignas(16) Vertex {
     glm::vec3 pos;
+    float pad0;
+    glm::vec3 color;
+    float pad1;
 };
 
 SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage stage, const char* entryPoint)
@@ -67,7 +73,8 @@ App::App(int argc, char **argv):
     window(nullptr, &SDL_DestroyWindow), 
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
-    worldTime(0) {
+    worldTime(0),
+    migration(1024, 0.0f) {
     for (size_t i = 0; i < 1024; i++) {
         points.push_back({ i, 10.0f * sin(i * 6.28f / 1024.0f * 4.0f )});
     }
@@ -131,10 +138,10 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
-    SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
+    SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_IMMEDIATE;
 
-    if (SDL_WindowSupportsGPUPresentMode(device.get(), window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
-        presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
+    //if (SDL_WindowSupportsGPUPresentMode(device.get(), window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
+    //    presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
 
     SDL_SetGPUSwapchainParameters(device.get(), window.get(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
     
@@ -160,12 +167,18 @@ SDL_AppResult App::Init() {
             .input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX,
         }
     };
-    std::array<SDL_GPUVertexAttribute, 1> vertexAttributes{
+    std::array<SDL_GPUVertexAttribute, 2> vertexAttributes{
         SDL_GPUVertexAttribute{
             .location = 0,
             .buffer_slot = 0,
             .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
             .offset = 0,
+        },
+        SDL_GPUVertexAttribute{
+            .location = 1,
+            .buffer_slot = 0,
+            .format = SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3,
+            .offset = 16,
         }
     };
     // Pipeline
@@ -180,7 +193,7 @@ SDL_AppResult App::Init() {
         },
         .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP,
         .rasterizer_state = SDL_GPURasterizerState{
-            .fill_mode = SDL_GPU_FILLMODE_LINE,
+            .fill_mode = SDL_GPU_FILLMODE_FILL,
             .cull_mode = SDL_GPU_CULLMODE_NONE,//TODO: Change to backface
             .front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE,
             .enable_depth_bias = false,
@@ -246,6 +259,8 @@ SDL_AppResult App::OnRender(float dt) {
     // Create river mesh
     std::vector<Vertex> vertices;
     for (Uint32 i = 0; i < points.size(); i++) {
+        auto color = migration[i] > 0.0f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
+        color = glm::mix(glm::vec3(0, 0, 0), color, glm::clamp(glm::abs(migration[i]) * 10.0f, 0.0f, 1.0f));
         glm::vec2 dir{};
         if (i > 0) {
             dir += glm::normalize(points[i] - points[i - 1]);
@@ -255,10 +270,16 @@ SDL_AppResult App::OnRender(float dt) {
         }
         dir = glm::normalize(dir);
         glm::vec2 normal(dir.y, -dir.x);
-        auto leftPoint = points[i] + normal;
-        vertices.push_back(Vertex{ .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.02f - glm::vec3{ 1.0f, 0.0f, 0.0f} });
-        auto rightPoint = points[i] - normal;
-        vertices.push_back(Vertex{ .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.02f - glm::vec3{ 1.0f, 0.0f, 0.0f } });
+        auto leftPoint = points[i] + normal * 2.0f;
+        vertices.push_back(Vertex{
+            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.002f - glm::vec3{ 1.0f, 0.0f, 0.0f},
+            .color = color,
+        });
+        auto rightPoint = points[i] - normal * 2.0f;
+        vertices.push_back(Vertex{
+            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.002f - glm::vec3{ 1.0f, 0.0f, 0.0f },
+            .color = color,
+        });
     }
     Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
     SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
@@ -376,12 +397,12 @@ SDL_AppResult App::OnUpdate(float dt) {
     */
     constexpr float W = 2.0f;
     constexpr float α = 0.69f * W / 4.0f;
-    constexpr float β = 3.14159f * W / 6.0f;
-    constexpr float γ = 0.0f;
-    constexpr float Ω = 0;
-    constexpr float Γ = 1;
+    constexpr float Ω = -1;
+    constexpr float Γ = 2.5;
+    constexpr Uint32 steps = 1;
     float channelLength = 0.0f;
     float downValleyLength = 0.0f;
+    // Normals
     std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
     for (Uint32 i = 0; i < points.size(); i++) {
         glm::vec2 dir{};
@@ -394,7 +415,8 @@ SDL_AppResult App::OnUpdate(float dt) {
         dir = glm::normalize(dir);
         normals[i] = glm::vec2(dir.y, -dir.x);
     }
-    std::vector<float> R_0(points.size(), 0.0f);
+    // Local curvature and sinuosity
+    std::vector<double> R_0(points.size(), 0.0f);
     for (Uint32 i = 1; i < points.size() - 1; i++) {
         glm::vec2 v1 = points[i] - points[i - 1];
         glm::vec2 v2 = points[i + 1] - points[i];
@@ -402,37 +424,37 @@ SDL_AppResult App::OnUpdate(float dt) {
         channelLength += glm::length(v1);
         downValleyLength = std::max(downValleyLength, points[i].x);
     }
-    float sinuosity = channelLength / downValleyLength;
-    std::vector<glm::vec2> newPoints(points.size(), glm::zero<glm::vec2>());
-    for (Uint32 i = 0; i < points.size(); i++) {
-        float sumR_0 = 0.0f;
-        float sumG = 0.0f;
-        float ξ = 0.0f;
-        for (Uint32 j = 0; j < points.size() && j < i; j++) {
-            // R_0(ξ) = mξ + c
-            float span = glm::distance(points[i - j], points[i - j - 1]);
-            glm::vec2 p0{ ξ, R_0[i - j] };
-            glm::vec2 p1{ ξ + span, R_0[i - j - 1]};
-            float m = (p0.y - p1.y) / (p0.x - p1.x);
-            float c = p0.y - m * p0.x;
-            auto G = [&](float distance) {
-                return std::exp(-α * distance) * std::cos(β * distance - γ);
-            };
-            auto R = [&](float distance) {
-                return G(distance) * ( m * distance + c);
-            };
-            Uint32 steps = 10;
-            for (Uint32 n = 0; n < steps; n++) {
-                float distance = ξ + span * (n / (float)steps);
-                sumG += G(distance);
-                sumR_0 += R(distance);
-            }
-            ξ += span;
+    double sinuosity = channelLength / downValleyLength;
+    std::vector<glm::vec2> newPoints(1, glm::zero<glm::vec2>());
+    migration = std::vector<float>(1, 0.0f);
+    double sumR_0 = 0.0f;
+    double sumG = 0.0f;
+    for (Uint32 i = 1; i < points.size(); i++) {
+        double span = glm::distance(points[i], points[i - 1]);
+        // R_0(ξ) = mξ + c
+        glm::dvec2 p0{ 0, R_0[i] };
+        glm::dvec2 p1{ span, R_0[i - 1] };
+        double m = (p0.y - p1.y) / (p0.x - p1.x);
+        double c = p0.y - m * p0.x;
+        for (Uint32 n = 0; n < steps; n++) {
+            double distance = span * (n / (float)steps);
+            double localCurve = m * distance + c;
+            double localSpan = span * (float)steps;
+            sumG *= std::exp(-α * localSpan);
+            sumR_0 *= std::exp(-α * localSpan);
+            sumG += 1;
+            sumR_0 += localCurve;
         }
         float globalMigration = (sumG != 0.0f) ? sumR_0 / sumG : 0.0f;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        R_1 *= std::pow(sinuosity, -2 / 3);
-        newPoints[i] = points[i] + normals[i] * R_1;
+        R_1 *= std::pow(sinuosity, - 2 / 3 );
+        auto newPoint = points[i] + normals[i] * R_1 * 0.1f;
+        if (glm::distance(newPoints.back(), newPoint) > 1.5f) {
+            newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
+            migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
+        }
+        newPoints.push_back(newPoint);
+        migration.push_back(R_1);
     }
     points = newPoints;
     return SDL_APP_CONTINUE;

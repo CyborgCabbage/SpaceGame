@@ -30,6 +30,7 @@ private:
     SDL_GPUGraphicsPipeline* graphicsPipeline;
     Uint64 worldTime;
     std::vector<glm::vec2> points;
+    std::vector<float> migration;
     float GetWorldSeconds() const;
 
     SDL_AppResult OnQuit() const;
