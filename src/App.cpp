@@ -5,6 +5,7 @@
 #include <vector>
 #include <span>
 #include <print>
+#include <optional>
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
@@ -15,6 +16,7 @@
 #include <glm/gtx/vector_angle.hpp>
 #include <glm/gtx/perpendicular.hpp>
 #include <glm/gtx/string_cast.hpp>
+#include <glm/gtx/hash.hpp>
 
 const char* shaderSource = R"(
 /* vertex attributes go here to input to the vertex shader */
@@ -76,7 +78,7 @@ App::App(int argc, char **argv):
     worldTime(0),
     migration(1024, 0.0f) {
     for (size_t i = 0; i < 1024; i++) {
-        points.push_back({ i, 10.0f * sin(i * 6.28f / 1024.0f * 4.0f )});
+        points.push_back({ i, 15.0f * sin(i * 6.28f / 1024.0f * 4.0f )});
     }
 }
 
@@ -110,7 +112,7 @@ SDL_AppResult App::Init() {
     for (auto const &supportedGpuDrivers: gpuDrivers)
         SDL_Log("    %s", supportedGpuDrivers.c_str());
 
-    const std::array<std::string, 1> preferredGpuDrivers{ "vulkan" };
+    const std::array<std::string, 0> preferredGpuDrivers{ };
 
     std::string preferredDriver;
 
@@ -272,12 +274,12 @@ SDL_AppResult App::OnRender(float dt) {
         glm::vec2 normal(dir.y, -dir.x);
         auto leftPoint = points[i] + normal * 2.0f;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.002f - glm::vec3{ 1.0f, 0.0f, 0.0f},
+            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.0018f - glm::vec3{ 0.9f, 0.0f, 0.0f},
             .color = color,
         });
         auto rightPoint = points[i] - normal * 2.0f;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.002f - glm::vec3{ 1.0f, 0.0f, 0.0f },
+            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.0018f - glm::vec3{ 0.9f, 0.0f, 0.0f },
             .color = color,
         });
     }
@@ -399,9 +401,56 @@ SDL_AppResult App::OnUpdate(float dt) {
     constexpr float α = 0.69f * W / 4.0f;
     constexpr float Ω = -1;
     constexpr float Γ = 2.5;
-    constexpr Uint32 steps = 1;
     float channelLength = 0.0f;
     float downValleyLength = 0.0f;
+    float cutoffDistance = W;
+    float splitDistance = W * 1.5f;
+    // Merge points
+    std::unordered_map<glm::ivec2, std::vector<Uint32>> collisionGrid;
+    for (Uint32 i = 0; i < points.size(); i++) {
+        auto coord = glm::ivec2(glm::floor(points[i] / cutoffDistance));
+        collisionGrid[coord].push_back(i);
+    }
+    std::vector<std::pair<Uint32, Uint32>> spans;
+    for (Uint32 i = 0; i < points.size(); i++) {
+        auto p0 = points[i];
+        Uint32 outOfRange;
+        for (outOfRange = i + 1; outOfRange < points.size(); outOfRange++) {
+            auto p1 = points[outOfRange];
+            if (glm::distance(p0, p1) > cutoffDistance) {
+                break;
+            }
+        }
+        std::optional<Uint32> endIndex;
+        auto coord = glm::ivec2(glm::floor(p0 / cutoffDistance)); 
+        for (Sint32 x : { coord.x - 1, coord.x, coord.x + 1}) {
+            for (Sint32 y : { coord.y - 1, coord.y, coord.y + 1}) {
+                auto it = collisionGrid.find({ x,  y });
+                if (it == collisionGrid.end()) {
+                    continue;
+                }
+                for (Uint32 index : it->second) {
+                    auto p1 = points[index];
+                    if (index < outOfRange) {
+                        continue;
+                    }
+                    if (glm::distance(p0, p1) > cutoffDistance) {
+                        continue;
+                    }
+                    if (!endIndex.has_value() || index > *endIndex) {
+                        endIndex = index;
+                    }
+                }
+            }
+        }
+        if (endIndex.has_value()) {
+            spans.push_back({ i, *endIndex });
+            i = *endIndex;
+        }
+    }
+    for (Sint32 i = spans.size() - 1; i >= 0; i--) {
+         points.erase(points.begin() + spans[i].first, points.begin() + spans[i].second);
+    }
     // Normals
     std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
     for (Uint32 i = 0; i < points.size(); i++) {
@@ -428,24 +477,11 @@ SDL_AppResult App::OnUpdate(float dt) {
     std::vector<glm::vec2> newPoints(1, glm::zero<glm::vec2>());
     migration = std::vector<float>(1, 0.0f);
     double sumR_0 = 0.0f;
-    double sumG = 0.0f;
     for (Uint32 i = 1; i < points.size(); i++) {
         double span = glm::distance(points[i], points[i - 1]);
-        // R_0(ξ) = mξ + c
-        glm::dvec2 p0{ 0, R_0[i] };
-        glm::dvec2 p1{ span, R_0[i - 1] };
-        double m = (p0.y - p1.y) / (p0.x - p1.x);
-        double c = p0.y - m * p0.x;
-        for (Uint32 n = 0; n < steps; n++) {
-            double distance = span * (n / (float)steps);
-            double localCurve = m * distance + c;
-            double localSpan = span * (float)steps;
-            sumG *= std::exp(-α * localSpan);
-            sumR_0 *= std::exp(-α * localSpan);
-            sumG += 1;
-            sumR_0 += localCurve;
-        }
-        float globalMigration = (sumG != 0.0f) ? sumR_0 / sumG : 0.0f;
+        sumR_0 *= std::exp(-α * span);
+        sumR_0 += R_0[i];
+        float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
         R_1 *= std::pow(sinuosity, - 2 / 3 );
         auto newPoint = points[i] + normals[i] * R_1 * 0.1f;
