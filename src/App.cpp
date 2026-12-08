@@ -483,8 +483,8 @@ SDL_AppResult App::OnUpdate(float dt) {
         sumR_0 += R_0[i];
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        R_1 *= std::pow(sinuosity, - 2 / 3 );
-        auto newPoint = points[i] + normals[i] * R_1 * 0.1f;
+        //R_1 *= std::pow(sinuosity, - 2 / 3 );
+        auto newPoint = points[i] + normals[i] * R_1;
         if (glm::distance(newPoints.back(), newPoint) > 1.5f) {
             newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
             migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
