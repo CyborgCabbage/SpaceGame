@@ -401,6 +401,7 @@ SDL_AppResult App::OnUpdate(float dt) {
     constexpr float α = 0.69f * W / 4.0f;
     constexpr float Ω = -1;
     constexpr float Γ = 2.5;
+    constexpr float gravity = 0.01f;
     float channelLength = 0.0f;
     float downValleyLength = 0.0f;
     float cutoffDistance = W;
@@ -478,9 +479,10 @@ SDL_AppResult App::OnUpdate(float dt) {
     migration = std::vector<float>(1, 0.0f);
     double sumR_0 = 0.0f;
     for (Uint32 i = 1; i < points.size(); i++) {
-        double span = glm::distance(points[i], points[i - 1]);
+        auto v = points[i] - points[i - 1];
+        double span = glm::length(v);
         sumR_0 *= std::exp(-α * span);
-        sumR_0 += R_0[i];
+        sumR_0 += R_0[i] + glm::dot(normals[i], {1.0f, 0.0f}) * gravity;
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
         //R_1 *= std::pow(sinuosity, - 2 / 3 );
