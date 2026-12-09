@@ -7,6 +7,7 @@
 #include <SDL3/SDL_stdinc.h>
 #include <glm/vec2.hpp>
 #include "River.h"
+#include "Camera.h"
 
 class App {
 public:
@@ -31,6 +32,7 @@ private:
     SDL_GPUGraphicsPipeline* graphicsPipeline;
     Uint64 worldTime;
     River river;
+    Camera camera;
 
     float GetWorldSeconds() const;
 

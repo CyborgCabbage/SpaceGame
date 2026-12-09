@@ -92,6 +92,8 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
+    camera.aspectRatio = 1920 / (float)1000;
+
     std::vector<std::string> gpuDrivers;
 
     auto gpuDriverCount = SDL_GetNumGPUDrivers();
@@ -251,7 +253,7 @@ SDL_AppResult App::OnQuit() const {
 
 SDL_AppResult App::OnRender(float dt) {
     auto commandBuffer = SDL_AcquireGPUCommandBuffer(device.get());
-    alignas(16) auto mat = glm::ortho(-1.6f, 1.6f, -0.9f, 0.9f, -10.0f, 10.0f);
+    alignas(16) auto mat = camera.GetViewProjectionMatrix();
     SDL_PushGPUVertexUniformData(commandBuffer, 0, glm::value_ptr(mat), sizeof(mat));
     // Copy Pass
     auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
@@ -289,6 +291,7 @@ SDL_AppResult App::OnRender(float dt) {
 }
 
 SDL_AppResult App::OnUpdate(float dt) {
+    camera.OnUpdate(dt);
     river.OnUpdate(dt);
     return SDL_APP_CONTINUE;
 }
