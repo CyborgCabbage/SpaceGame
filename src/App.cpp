@@ -70,15 +70,20 @@ SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage 
     SDL_free(byteCodeBuffer);
     return vertexShader;
 }
+constexpr int POINT_COUNT = 1024;
+constexpr float TAU = 6.28318530718;
 
 App::App(int argc, char **argv): 
     window(nullptr, &SDL_DestroyWindow), 
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
     worldTime(0),
-    migration(1024, 0.0f) {
-    for (size_t i = 0; i < 1024; i++) {
-        points.push_back({ i, 15.0f * sin(i * 6.28f / 1024.0f * 4.0f )});
+    migration(POINT_COUNT, 0.0f) {
+    points.reserve(POINT_COUNT);
+    float radius = POINT_COUNT / TAU;
+    for (size_t i = 0; i < POINT_COUNT; i++) {
+        float angle = i * TAU / POINT_COUNT;
+        points.push_back({ radius * sin(angle), radius * cos(angle) });
     }
 }
 
@@ -264,25 +269,25 @@ SDL_AppResult App::OnRender(float dt) {
         auto color = migration[i] > 0.0f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
         color = glm::mix(glm::vec3(0, 0, 0), color, glm::clamp(glm::abs(migration[i]) * 10.0f, 0.0f, 1.0f));
         glm::vec2 dir{};
-        if (i > 0) {
-            dir += glm::normalize(points[i] - points[i - 1]);
-        }
-        if (i + 1 < points.size()) {
-            dir += glm::normalize(points[i + 1] - points[i]);
-        }
+        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
+        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
         dir = glm::normalize(dir);
         glm::vec2 normal(dir.y, -dir.x);
         auto leftPoint = points[i] + normal * 2.0f;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.0018f - glm::vec3{ 0.9f, 0.0f, 0.0f},
+            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.002f,
             .color = color,
         });
         auto rightPoint = points[i] - normal * 2.0f;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.0018f - glm::vec3{ 0.9f, 0.0f, 0.0f },
+            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.002f,
             .color = color,
         });
     }
+    // Connect end to beginning
+    vertices.push_back(vertices[0]);
+    vertices.push_back(vertices[1]);
+
     Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
     SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
         .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
@@ -401,7 +406,6 @@ SDL_AppResult App::OnUpdate(float dt) {
     constexpr float α = 0.69f * W / 4.0f;
     constexpr float Ω = -1;
     constexpr float Γ = 2.5;
-    constexpr float gravity = 0.1f;
     constexpr float maxLocalCurve = 0.1f;
     float channelLength = 0.0f;
     float downValleyLength = 0.0f;
@@ -416,9 +420,10 @@ SDL_AppResult App::OnUpdate(float dt) {
     std::vector<std::pair<Uint32, Uint32>> spans;
     for (Uint32 i = 0; i < points.size(); i++) {
         auto p0 = points[i];
-        Uint32 outOfRange;
-        for (outOfRange = i + 1; outOfRange < points.size(); outOfRange++) {
-            auto p1 = points[outOfRange];
+        Sint32 maxIndex = i + points.size() / 2;
+        Uint32 minIndex = i + 1;
+        for (; minIndex < maxIndex; minIndex++) {
+            auto p1 = points.LookUp(minIndex);
             if (glm::distance(p0, p1) > cutoffDistance) {
                 break;
             }
@@ -433,21 +438,42 @@ SDL_AppResult App::OnUpdate(float dt) {
                 }
                 for (Uint32 index : it->second) {
                     auto p1 = points[index];
-                    if (index < outOfRange) {
+                    if (!points.IndexInRange(minIndex, maxIndex, index)) {
                         continue;
                     }
                     if (glm::distance(p0, p1) > cutoffDistance) {
                         continue;
                     }
-                    if (!endIndex.has_value() || index > *endIndex) {
+                    if (!endIndex.has_value() || points.InFirstHalf(*endIndex - index)) {
                         endIndex = index;
                     }
                 }
             }
         }
-        if (endIndex.has_value()) {
+        // No cutoff was found
+        if (!endIndex.has_value()) {
+            continue;
+        }
+        assert(i != *endIndex);
+        // Normal Cutoff
+        if (*endIndex > i) {
             spans.push_back({ i, *endIndex });
             i = *endIndex;
+        }
+        // Disjoint Cutoff
+        else {
+            // Disjoint to end
+            spans.push_back({ i, points.size() - 1 });
+            // Check if first span overlaps or not
+            if (spans[0].first < *endIndex) {//[0] is safe because we just pushed back
+                // Extend first to cover whole range
+                spans[0].first = 0;
+            }
+            else {
+                // Insert other half of disjoint at beginning so the erase loop works properly
+                spans.insert(spans.begin(), { 0, *endIndex });
+            }
+            break;
         }
     }
     for (Sint32 i = spans.size() - 1; i >= 0; i--) {
@@ -457,48 +483,53 @@ SDL_AppResult App::OnUpdate(float dt) {
     std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
     for (Uint32 i = 0; i < points.size(); i++) {
         glm::vec2 dir{};
-        if (i > 0) {
-            dir += glm::normalize(points[i] - points[i - 1]);
-        }
-        if (i + 1 < points.size()) {
-            dir += glm::normalize(points[i + 1] - points[i]);
-        }
+        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
+        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
         dir = glm::normalize(dir);
         normals[i] = glm::vec2(dir.y, -dir.x);
     }
     // Local curvature and sinuosity
     std::vector<double> R_0(points.size(), 0.0f);
-    float distance = 0.0f;
-    for (Uint32 i = 1; i < points.size() - 1; i++) {
-        glm::vec2 v1 = points[i] - points[i - 1];
-        glm::vec2 v2 = points[i + 1] - points[i];
-        distance += glm::length(v1);
+    for (Uint32 i = 0; i < points.size(); i++) {
+        glm::vec2 v1 = points.LookUp(i) - points.LookUp(i - 1);
+        glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
         float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
         float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
-        R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve + glm::dot(normals[i], { 1.0f, 0.0f }) * gravity;
+        R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve;
         channelLength += glm::length(v1);
         downValleyLength = std::max(downValleyLength, points[i].x);
     }
     double sinuosity = channelLength / downValleyLength;
-    std::vector<glm::vec2> newPoints(1, glm::zero<glm::vec2>());
-    migration = std::vector<float>(1, 0.0f);
+    LoopVector<glm::vec2> newPoints;
+    migration = {};
     double sumR_0 = 0.0f;
-    for (Uint32 i = 1; i < points.size(); i++) {
-        auto v = points[i] - points[i - 1];
+    auto UpdateR_0 = [&](int i) {
+        auto v = points.LookUp(i) - points.LookUp(i - 1);
         double span = glm::length(v);
         sumR_0 *= std::exp(-α * span);
         sumR_0 += R_0[i];
+    };
+    // Loop once to prime sumR_0 (PERF: Could probably only loop a bit of it)
+    for (Uint32 i = 0; i < points.size(); i++) {
+        UpdateR_0(i);
+    }
+    for (Uint32 i = 0; i < points.size(); i++) {
+        UpdateR_0(i);
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
         //R_1 *= std::pow(sinuosity, - 2 / 3 );
         auto newPoint = points[i] + normals[i] * R_1;
-        if (glm::distance(newPoints.back(), newPoint) > 1.5f) {
+        if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
             newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
             migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
         }
         newPoints.push_back(newPoint);
         migration.push_back(R_1);
-        distance += span;
+    }
+    // Maybe need to add an extra point at the end to connect the loop
+    if (glm::distance(newPoints.back(), newPoints.front()) > 1.5f) {
+        newPoints.push_back(glm::mix(newPoints.back(), newPoints.front(), 0.5f));
+        migration.push_back(glm::mix(migration.back(), migration.front(), 0.5f));
     }
     points = newPoints;
     return SDL_APP_CONTINUE;
