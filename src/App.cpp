@@ -70,7 +70,8 @@ App::App(int argc, char **argv):
     window(nullptr, &SDL_DestroyWindow), 
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
-    worldTime(0) {
+    worldTime(0), 
+    averageMsPerFrame(0) {
 }
 
 App::~App()
@@ -291,6 +292,9 @@ SDL_AppResult App::OnRender(float dt) {
 }
 
 SDL_AppResult App::OnUpdate(float dt) {
+    float factor = std::exp(-2.5f * dt);
+    averageMsPerFrame = (1 - factor) * dt + factor * averageMsPerFrame;
+    std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
     camera.OnUpdate(dt);
     river.OnUpdate(dt);
     return SDL_APP_CONTINUE;

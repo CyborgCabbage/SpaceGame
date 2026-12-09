@@ -33,6 +33,7 @@ private:
     Uint64 worldTime;
     River river;
     Camera camera;
+    float averageMsPerFrame;
 
     float GetWorldSeconds() const;
 

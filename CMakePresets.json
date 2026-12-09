@@ -1,27 +1,40 @@
-{
+﻿{
   "version": 3,
   "configurePresets": [
     {
-      "name": "_base",
+      "name": "windows-base",
+      "description": "Target Windows with the Visual Studio development environment.",
       "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/out/build/${presetName}",
+      "installDir": "${sourceDir}/out/install/${presetName}",
       "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
-      "generator": "Ninja Multi-Config"
-    },
-    {
-      "name": "msvc",
-      "inherits": "_base",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "installDir": "${sourceDir}/install/${presetName}",
-      "environment": {
-        "CC": "cl",
-        "CXX": "cl"
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
       }
     },
     {
-      "name": "clang",
-      "inherits": "_base",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "installDir": "${sourceDir}/install/${presetName}",
+      "name": "msvc-debug",
+      "displayName": "MSVC Debug",
+      "inherits": "windows-base",
+      "environment": {
+        "CC": "cl",
+        "CXX": "cl"
+      },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "msvc-release",
+      "displayName": "MSVC Release",
+      "inherits": "msvc-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "clang-debug",
+      "displayName": "Clang Debug",
+      "inherits": "windows-base",
       "environment": {
         "CC": "clang-cl",
         "CXX": "clang-cl"
@@ -30,7 +43,14 @@
         "microsoft.com/VisualStudioSettings/CMake/1.0": {
           "intelliSenseMode": "windows-clang-x64"
         }
-      }
+      },
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "clang-release",
+      "displayName": "Clang Release",
+      "inherits": "clang-debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     }
   ]
 }
