@@ -401,7 +401,8 @@ SDL_AppResult App::OnUpdate(float dt) {
     constexpr float α = 0.69f * W / 4.0f;
     constexpr float Ω = -1;
     constexpr float Γ = 2.5;
-    constexpr float gravity = 0.01f;
+    constexpr float gravity = 0.1f;
+    constexpr float maxLocalCurve = 0.1f;
     float channelLength = 0.0f;
     float downValleyLength = 0.0f;
     float cutoffDistance = W;
@@ -467,10 +468,14 @@ SDL_AppResult App::OnUpdate(float dt) {
     }
     // Local curvature and sinuosity
     std::vector<double> R_0(points.size(), 0.0f);
+    float distance = 0.0f;
     for (Uint32 i = 1; i < points.size() - 1; i++) {
         glm::vec2 v1 = points[i] - points[i - 1];
         glm::vec2 v2 = points[i + 1] - points[i];
-        R_0[i] = (W * glm::orientedAngle(glm::normalize(v1), glm::normalize(v2))) / (glm::length(v1) + glm::length(v2));
+        distance += glm::length(v1);
+        float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
+        float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
+        R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve + glm::dot(normals[i], { 1.0f, 0.0f }) * gravity;
         channelLength += glm::length(v1);
         downValleyLength = std::max(downValleyLength, points[i].x);
     }
@@ -482,7 +487,7 @@ SDL_AppResult App::OnUpdate(float dt) {
         auto v = points[i] - points[i - 1];
         double span = glm::length(v);
         sumR_0 *= std::exp(-α * span);
-        sumR_0 += R_0[i] + glm::dot(normals[i], {1.0f, 0.0f}) * gravity;
+        sumR_0 += R_0[i];
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
         //R_1 *= std::pow(sinuosity, - 2 / 3 );
@@ -493,6 +498,7 @@ SDL_AppResult App::OnUpdate(float dt) {
         }
         newPoints.push_back(newPoint);
         migration.push_back(R_1);
+        distance += span;
     }
     points = newPoints;
     return SDL_APP_CONTINUE;
