@@ -3,9 +3,11 @@ project(SpaceGame)
 
 set(CMAKE_CXX_STANDARD 23)
 
+add_compile_definitions(GLM_ENABLE_EXPERIMENTAL GLM_FORCE_LEFT_HANDED GLM_FORCE_DEPTH_ZERO_TO_ONE)
+
 add_executable(${PROJECT_NAME} src/main.cpp
         src/App.cpp
-        src/App.h)
+        src/App.h "src/River.cpp" "src/Common.h")
 
 find_package(SDL3 CONFIG REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE SDL3::SDL3)

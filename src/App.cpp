@@ -11,14 +11,16 @@
 #include <SDL3/SDL_gpu.h>
 #include <SDL3_shadercross/SDL_shadercross.h>
 
-#define GLM_ENABLE_EXPERIMENTAL
 #include <glm/glm.hpp>
-#include <glm/gtx/vector_angle.hpp>
-#include <glm/gtx/perpendicular.hpp>
-#include <glm/gtx/string_cast.hpp>
-#include <glm/gtx/hash.hpp>
+#include <glm/ext/matrix_clip_space.hpp>
+#include <glm/gtc/type_ptr.hpp>
 
 const char* shaderSource = R"(
+
+cbuffer uniform_data : register( b0, space1 ) {
+    float4x4 view_projection;
+};
+
 /* vertex attributes go here to input to the vertex shader */
 struct vs_in {
     float3 position_local : POS;
@@ -33,7 +35,7 @@ struct vs_out {
 
 vs_out vs_main(vs_in input) {
   vs_out output = (vs_out)0; // zero the memory first
-  output.position_clip = float4(input.position_local, 1.0);
+  output.position_clip = mul(view_projection, float4(input.position_local, 1.0));
   output.color = input.color;
   return output;
 }
@@ -43,13 +45,6 @@ float4 ps_main(vs_out input) : SV_TARGET {
 }
 )";
 
-struct alignas(16) Vertex {
-    glm::vec3 pos;
-    float pad0;
-    glm::vec3 color;
-    float pad1;
-};
-
 SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage stage, const char* entryPoint)
 {
     SDL_ShaderCross_HLSL_Info vertexHlslInfo{
@@ -58,7 +53,7 @@ SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage 
         .shader_stage = stage
     };
     size_t byteCodeSize;
-    Uint8* byteCodeBuffer = (Uint8*)SDL_ShaderCross_CompileSPIRVFromHLSL(&vertexHlslInfo, &byteCodeSize);//TODO: Free
+    Uint8* byteCodeBuffer = (Uint8*)SDL_ShaderCross_CompileSPIRVFromHLSL(&vertexHlslInfo, &byteCodeSize);
     SDL_ShaderCross_SPIRV_Info vertexSpirvInfo{
         .bytecode = byteCodeBuffer,
         .bytecode_size = byteCodeSize,
@@ -70,21 +65,12 @@ SDL_GPUShader* CompileShader(SDL_GPUDevice* device, SDL_ShaderCross_ShaderStage 
     SDL_free(byteCodeBuffer);
     return vertexShader;
 }
-constexpr int POINT_COUNT = 1024;
-constexpr float TAU = 6.28318530718;
 
 App::App(int argc, char **argv): 
     window(nullptr, &SDL_DestroyWindow), 
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
-    worldTime(0),
-    migration(POINT_COUNT, 0.0f) {
-    points.reserve(POINT_COUNT);
-    float radius = POINT_COUNT / TAU;
-    for (size_t i = 0; i < POINT_COUNT; i++) {
-        float angle = i * TAU / POINT_COUNT;
-        points.push_back({ radius * sin(angle), radius * cos(angle) });
-    }
+    worldTime(0) {
 }
 
 App::~App()
@@ -163,6 +149,7 @@ SDL_AppResult App::Init() {
     };
     
     // Shader
+    SDL_ShaderCross_Init();
     SDL_GPUShader* vertexShader = CompileShader(device.get(), SDL_SHADERCROSS_SHADERSTAGE_VERTEX, "vs_main");
     SDL_GPUShader* fragmentShader = CompileShader(device.get(), SDL_SHADERCROSS_SHADERSTAGE_FRAGMENT, "ps_main");
 
@@ -250,6 +237,7 @@ SDL_AppResult App::Event(const SDL_Event *event) {
 void App::Quit(SDL_AppResult result) const {
     SDL_WaitForGPUIdle(device.get());
     SDL_ReleaseWindowFromGPUDevice(device.get(), window.get());
+    SDL_ShaderCross_Quit();
 }
 
 float App::GetWorldSeconds() const
@@ -263,63 +251,11 @@ SDL_AppResult App::OnQuit() const {
 
 SDL_AppResult App::OnRender(float dt) {
     auto commandBuffer = SDL_AcquireGPUCommandBuffer(device.get());
-    // Create river mesh
-    std::vector<Vertex> vertices;
-    for (Uint32 i = 0; i < points.size(); i++) {
-        auto color = migration[i] > 0.0f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
-        color = glm::mix(glm::vec3(0, 0, 0), color, glm::clamp(glm::abs(migration[i]) * 10.0f, 0.0f, 1.0f));
-        glm::vec2 dir{};
-        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
-        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
-        dir = glm::normalize(dir);
-        glm::vec2 normal(dir.y, -dir.x);
-        auto leftPoint = points[i] + normal * 2.0f;
-        vertices.push_back(Vertex{
-            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.002f,
-            .color = color,
-        });
-        auto rightPoint = points[i] - normal * 2.0f;
-        vertices.push_back(Vertex{
-            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.002f,
-            .color = color,
-        });
-    }
-    // Connect end to beginning
-    vertices.push_back(vertices[0]);
-    vertices.push_back(vertices[1]);
-
-    Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
-    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
-        .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-        .size = bytes
-    };
-    auto* vertexBuffer = SDL_CreateGPUBuffer(device.get(), &vertexBufferCreateInfo);
-    // Create transfer buffer
-    SDL_GPUTransferBufferCreateInfo transferBufferCreateInfo{
-        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-        .size = bytes
-    };
-    auto* transferBuffer = SDL_CreateGPUTransferBuffer(device.get(), &transferBufferCreateInfo);
-    void* transferDataPtr = SDL_MapGPUTransferBuffer(device.get(),transferBuffer,false);
-    std::memcpy(transferDataPtr, vertices.data(), sizeof(Vertex) * vertices.size());
-    SDL_UnmapGPUTransferBuffer(device.get(), transferBuffer);
+    alignas(16) auto mat = glm::ortho(-1.6f, 1.6f, -0.9f, 0.9f, -10.0f, 10.0f);
+    SDL_PushGPUVertexUniformData(commandBuffer, 0, glm::value_ptr(mat), sizeof(mat));
     // Copy Pass
     auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
-    SDL_GPUTransferBufferLocation source{
-        .transfer_buffer = transferBuffer,
-        .offset = 0,
-    };
-    SDL_GPUBufferRegion destination{
-        .buffer = vertexBuffer,
-        .offset = 0,
-        .size = bytes
-    };
-    SDL_UploadToGPUBuffer(
-        copyPass,
-        &source,
-        &destination,
-        false
-    );
+    river.OnRenderCopy(dt, device.get(), copyPass);
     SDL_EndGPUCopyPass(copyPass);
     // Remder Pass
     SDL_GPUTexture *swapchainTexture{};
@@ -339,14 +275,7 @@ SDL_AppResult App::OnRender(float dt) {
         };
         const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(), nullptr);
         SDL_BindGPUGraphicsPipeline(renderPass, graphicsPipeline);
-        std::array<SDL_GPUBufferBinding, 1> binding{
-            SDL_GPUBufferBinding{
-                .buffer = vertexBuffer,
-                .offset = 0,
-            }
-        };
-        SDL_BindGPUVertexBuffers(renderPass, 0, binding.data(), binding.size());
-        SDL_DrawGPUPrimitives(renderPass, vertices.size(), 1, 0, 0);
+        river.OnRenderOpaque(dt, device.get(), renderPass);
         SDL_EndGPURenderPass(renderPass);
     }
 
@@ -355,176 +284,11 @@ SDL_AppResult App::OnRender(float dt) {
         return SDL_APP_FAILURE;
     }
 
-    // Release buffers
-    SDL_ReleaseGPUTransferBuffer(device.get(), transferBuffer);
-    SDL_ReleaseGPUBuffer(device.get(), vertexBuffer);
-
+    river.OnRenderEnd(dt, device.get());
     return SDL_APP_CONTINUE;
 }
 
 SDL_AppResult App::OnUpdate(float dt) {
-    /*
-    A FIRST APPROXIMATION MODEL
-    R = Bend radius
-    W = Channel width
-    A SECOND APPROXIMATION MODEL
-    s = Scalar distance downstream
-    Ω = Weighting parameter
-    Γ = Weighting parameter
-    ξ = Some distance upstream
-    First approximation of migration using local information at s
-    R_0(s) = 
-    Second approximation of migration at s
-    R_1(s) = Ω * R_0(s) + [Γ * ∫ R_0(s-ξ) * G(ξ) * dξ ] / [∫ G(ξ) * dξ]
-    G(ξ) = Weight at distance ξ upstream (α, β, γ are adjustable parameters)
-
-    FIRST MODEL
-    Ω = 0
-    G(ξ) = e^(-αξ)cos(βξ - γ)
-    Γ = 1
-
-    G. PARKER'S MODEL
-    Ω = -1
-    G(ξ) = e^(-αξ)
-    Γ = 2.5
-
-    EXPONENTIAL DECAY TERMS
-    C_f = coefficient of friction
-    D = average channel depth
-    Average velocity at f
-    V = V_0 * e^(-C_f * s / D)
-    Relative erosion rate
-    τ/τ_0 = e^(-2 * C_f * s / D)
-
-    SINUOSITY EFFECTS
-    Adjusted rate of migration
-    μ = sinuosity
-    ε = -2 / 3
-    R_1' = R_1 * μ^ε
-    */
-    constexpr float W = 2.0f;
-    constexpr float α = 0.69f * W / 4.0f;
-    constexpr float Ω = -1;
-    constexpr float Γ = 2.5;
-    constexpr float maxLocalCurve = 0.1f;
-    float cutoffDistance = W;
-    float splitDistance = W * 1.5f;
-    // Merge points
-    std::unordered_map<glm::ivec2, std::vector<Uint32>> collisionGrid;
-    for (Uint32 i = 0; i < points.size(); i++) {
-        auto coord = glm::ivec2(glm::floor(points[i] / cutoffDistance));
-        collisionGrid[coord].push_back(i);
-    }
-    std::vector<std::pair<Uint32, Uint32>> spans;
-    for (Uint32 i = 0; i < points.size(); i++) {
-        auto p0 = points[i];
-        Sint32 maxIndex = i + points.size() / 2;
-        Uint32 minIndex = i + 1;
-        for (; minIndex < maxIndex; minIndex++) {
-            auto p1 = points.LookUp(minIndex);
-            if (glm::distance(p0, p1) > cutoffDistance) {
-                break;
-            }
-        }
-        std::optional<Uint32> endIndex;
-        auto coord = glm::ivec2(glm::floor(p0 / cutoffDistance)); 
-        for (Sint32 x : { coord.x - 1, coord.x, coord.x + 1}) {
-            for (Sint32 y : { coord.y - 1, coord.y, coord.y + 1}) {
-                auto it = collisionGrid.find({ x,  y });
-                if (it == collisionGrid.end()) {
-                    continue;
-                }
-                for (Uint32 index : it->second) {
-                    auto p1 = points[index];
-                    if (!points.IndexInRange(minIndex, maxIndex, index)) {
-                        continue;
-                    }
-                    if (glm::distance(p0, p1) > cutoffDistance) {
-                        continue;
-                    }
-                    if (!endIndex.has_value() || points.InFirstHalf(*endIndex - index)) {
-                        endIndex = index;
-                    }
-                }
-            }
-        }
-        // No cutoff was found
-        if (!endIndex.has_value()) {
-            continue;
-        }
-        assert(i != *endIndex);
-        // Normal Cutoff
-        if (*endIndex > i) {
-            spans.push_back({ i, *endIndex });
-            i = *endIndex;
-        }
-        // Disjoint Cutoff
-        else {
-            // Disjoint to end
-            spans.push_back({ i, points.size() - 1 });
-            // Check if first span overlaps or not
-            if (spans[0].first < *endIndex) {//[0] is safe because we just pushed back
-                // Extend first to cover whole range
-                spans[0].first = 0;
-            }
-            else {
-                // Insert other half of disjoint at beginning so the erase loop works properly
-                spans.insert(spans.begin(), { 0, *endIndex });
-            }
-            break;
-        }
-    }
-    for (Sint32 i = spans.size() - 1; i >= 0; i--) {
-         points.erase(points.begin() + spans[i].first, points.begin() + spans[i].second);
-    }
-    // Normals
-    std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
-    for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 dir{};
-        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
-        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
-        dir = glm::normalize(dir);
-        normals[i] = glm::vec2(dir.y, -dir.x);
-    }
-    // Local curvature and sinuosity
-    std::vector<double> R_0(points.size(), 0.0f);
-    for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 v1 = points.LookUp(i) - points.LookUp(i - 1);
-        glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
-        float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
-        float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
-        R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve;
-    }
-    LoopVector<glm::vec2> newPoints;
-    migration = {};
-    double sumR_0 = 0.0f;
-    auto UpdateR_0 = [&](int i) {
-        auto v = points.LookUp(i) - points.LookUp(i - 1);
-        double span = glm::length(v);
-        sumR_0 *= std::exp(-α * span);
-        sumR_0 += R_0[i];
-    };
-    // Loop once to prime sumR_0 (PERF: Could probably only loop a bit of it)
-    for (Uint32 i = 0; i < points.size(); i++) {
-        UpdateR_0(i);
-    }
-    for (Uint32 i = 0; i < points.size(); i++) {
-        UpdateR_0(i);
-        float globalMigration = sumR_0 * α;
-        float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        auto newPoint = points[i] + normals[i] * R_1;
-        if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
-            newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
-            migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
-        }
-        newPoints.push_back(newPoint);
-        migration.push_back(R_1);
-    }
-    // Maybe need to add an extra point at the end to connect the loop
-    if (glm::distance(newPoints.back(), newPoints.front()) > 1.5f) {
-        newPoints.push_back(glm::mix(newPoints.back(), newPoints.front(), 0.5f));
-        migration.push_back(glm::mix(migration.back(), migration.front(), 0.5f));
-    }
-    points = newPoints;
+    river.OnUpdate(dt);
     return SDL_APP_CONTINUE;
 }

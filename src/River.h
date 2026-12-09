@@ -1,0 +1,27 @@
+#pragma once
+#include <vector>
+#include <glm/vec2.hpp>
+#include "Common.h"
+
+struct SDL_GPUBuffer;
+struct SDL_GPUTransferBuffer;
+struct SDL_GPUDevice;
+struct SDL_GPUCopyPass;
+struct SDL_GPURenderPass;
+
+class River {
+public:
+    River();
+    void OnUpdate(float dt);
+    void OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass);
+    void OnRenderOpaque(float dt, SDL_GPUDevice* device, SDL_GPURenderPass* pass);
+    void OnRenderEnd(float dt, SDL_GPUDevice* device);
+private:
+	static constexpr int POINT_COUNT = 2048;
+	LoopVector<glm::vec2> points;
+	std::vector<float> migration;
+    // Single frame
+    std::vector<Vertex> vertices;
+    SDL_GPUBuffer* vertexBuffer;
+    SDL_GPUTransferBuffer* transferBuffer;
+};
