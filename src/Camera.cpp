@@ -10,7 +10,7 @@ constexpr float MOVESPEED = 10.0f;
 constexpr float MOUSE_SENSITIVITY = 0.002f;
 
 Camera::Camera() :
-	position(-2, 0, 0.5),
+	position(0, 0, 100.0f),
 	rotation(0, 0, 0),
 	aspectRatio(1.0f)
 {
