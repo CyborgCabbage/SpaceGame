@@ -71,7 +71,10 @@ App::App(int argc, char **argv):
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
     worldTime(0), 
-    averageMsPerFrame(0) {
+    averageMsPerFrame(0),
+    river0(100.0f),
+    river1(200.0f),
+    river2(300.0f) {
 }
 
 App::~App()
@@ -87,12 +90,13 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
-    window.reset(SDL_CreateWindow("Space Game", 1920, 1000, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
+    window.reset(SDL_CreateWindow("Space Game", 1920, 980, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN));
     if (!window) {
         SDL_LogError(APP_LOG_CATEGORY_GENERIC, "Failed to create window: %s", SDL_GetError());
         return SDL_APP_FAILURE;
     }
 
+    SDL_SetWindowRelativeMouseMode(window.get(), true);
     camera.aspectRatio = 1920 / (float)1000;
 
     std::vector<std::string> gpuDrivers;
@@ -258,7 +262,9 @@ SDL_AppResult App::OnRender(float dt) {
     SDL_PushGPUVertexUniformData(commandBuffer, 0, glm::value_ptr(mat), sizeof(mat));
     // Copy Pass
     auto* copyPass = SDL_BeginGPUCopyPass(commandBuffer);
-    river.OnRenderCopy(dt, device.get(), copyPass);
+    river0.OnRenderCopy(dt, device.get(), copyPass);
+    river1.OnRenderCopy(dt, device.get(), copyPass);
+    river2.OnRenderCopy(dt, device.get(), copyPass);
     SDL_EndGPUCopyPass(copyPass);
     // Remder Pass
     SDL_GPUTexture *swapchainTexture{};
@@ -278,7 +284,9 @@ SDL_AppResult App::OnRender(float dt) {
         };
         const auto renderPass = SDL_BeginGPURenderPass(commandBuffer, colorTargetInfos.data(), colorTargetInfos.size(), nullptr);
         SDL_BindGPUGraphicsPipeline(renderPass, graphicsPipeline);
-        river.OnRenderOpaque(dt, device.get(), renderPass);
+        river0.OnRenderOpaque(dt, device.get(), renderPass);
+        river1.OnRenderOpaque(dt, device.get(), renderPass);
+        river2.OnRenderOpaque(dt, device.get(), renderPass);
         SDL_EndGPURenderPass(renderPass);
     }
 
@@ -287,7 +295,9 @@ SDL_AppResult App::OnRender(float dt) {
         return SDL_APP_FAILURE;
     }
 
-    river.OnRenderEnd(dt, device.get());
+    river0.OnRenderEnd(dt, device.get());
+    river1.OnRenderEnd(dt, device.get());
+    river2.OnRenderEnd(dt, device.get());
     return SDL_APP_CONTINUE;
 }
 
@@ -296,6 +306,8 @@ SDL_AppResult App::OnUpdate(float dt) {
     averageMsPerFrame = (1 - factor) * dt + factor * averageMsPerFrame;
     std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
     camera.OnUpdate(dt);
-    river.OnUpdate(dt);
+    river0.OnUpdate(dt);
+    river1.OnUpdate(dt);
+    river2.OnUpdate(dt);
     return SDL_APP_CONTINUE;
 }

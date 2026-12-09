@@ -11,13 +11,15 @@ struct SDL_GPURenderPass;
 
 class River {
 public:
-    River();
+    River(float _radius, glm::vec3 normal = glm::vec3(0, 0, 1), bool constrained = true);
     void OnUpdate(float dt);
     void OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass);
     void OnRenderOpaque(float dt, SDL_GPUDevice* device, SDL_GPURenderPass* pass);
     void OnRenderEnd(float dt, SDL_GPUDevice* device);
 private:
-	static constexpr int POINT_COUNT = 2048;
+    float radius;
+    glm::vec3 normal;
+    bool constrained;
 	LoopVector<glm::vec2> points;
 	std::vector<float> migration;
     // Single frame

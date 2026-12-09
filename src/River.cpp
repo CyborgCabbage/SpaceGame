@@ -11,14 +11,26 @@
 #include <glm/gtx/string_cast.hpp>
 #include <glm/gtx/hash.hpp>
 
-River::River() :
-	migration(POINT_COUNT, 0.0f)
-{
-    points.reserve(POINT_COUNT);
-    float radius = POINT_COUNT / TAU;
-    for (size_t i = 0; i < POINT_COUNT; i++) {
-        float angle = i * TAU / POINT_COUNT;
-        points.push_back({ radius * sin(angle), radius * cos(angle) });
+constexpr float RIVER_UPDATE_RATE = 100.0f;
+constexpr float VALLEY_EXTENT = 15.0f;
+constexpr float VALLEY_FORCE = 0.01f;
+
+constexpr float W = 2.0f;
+constexpr float α = 0.69f * W / 4.0f;
+constexpr float Ω = -0.8;
+constexpr float Γ = 2.5;
+constexpr float MAX_LOCAL_CURVE = 0.1f;
+float CUTOFF_DISTANCE = W;
+float SPLIT_DISTANCE = W * 1.5f;
+
+River::River(float radius, glm::vec3 normal, bool constrained) : radius(radius), normal(normal), constrained(constrained) {
+    auto rot = glm::quatLookAt(normal, UP);
+    int pointCount = radius * TAU / W;
+    migration = std::vector(pointCount, 0.0f);
+    points.reserve(pointCount);
+    for (size_t i = 0; i < pointCount; i++) {
+        float angle = i * TAU / pointCount;
+        points.push_back(rot * glm::vec3{ pointCount * sin(angle), pointCount * cos(angle), 0.0f });
     }
 }
 
@@ -63,17 +75,10 @@ void River::OnUpdate(float dt)
     ε = -2 / 3
     R_1' = R_1 * μ^ε
     */
-    constexpr float W = 2.0f;
-    constexpr float α = 0.69f * W / 4.0f;
-    constexpr float Ω = -1;
-    constexpr float Γ = 2.5;
-    constexpr float maxLocalCurve = 0.1f;
-    float cutoffDistance = W;
-    float splitDistance = W * 1.5f;
     // Merge points
     std::unordered_map<glm::ivec2, std::vector<Uint32>> collisionGrid;
     for (Uint32 i = 0; i < points.size(); i++) {
-        auto coord = glm::ivec2(glm::floor(points[i] / cutoffDistance));
+        auto coord = glm::ivec2(glm::floor(points[i] / CUTOFF_DISTANCE));
         collisionGrid[coord].push_back(i);
     }
     std::vector<std::pair<Uint32, Uint32>> spans;
@@ -83,12 +88,12 @@ void River::OnUpdate(float dt)
         Uint32 minIndex = i + 1;
         for (; minIndex < maxIndex; minIndex++) {
             auto p1 = points.LookUp(minIndex);
-            if (glm::distance(p0, p1) > cutoffDistance) {
+            if (glm::distance(p0, p1) > CUTOFF_DISTANCE) {
                 break;
             }
         }
         std::optional<Uint32> endIndex;
-        auto coord = glm::ivec2(glm::floor(p0 / cutoffDistance));
+        auto coord = glm::ivec2(glm::floor(p0 / CUTOFF_DISTANCE));
         for (Sint32 x : { coord.x - 1, coord.x, coord.x + 1}) {
             for (Sint32 y : { coord.y - 1, coord.y, coord.y + 1}) {
                 auto it = collisionGrid.find({ x,  y });
@@ -100,7 +105,7 @@ void River::OnUpdate(float dt)
                     if (!points.IndexInRange(minIndex, maxIndex, index)) {
                         continue;
                     }
-                    if (glm::distance(p0, p1) > cutoffDistance) {
+                    if (glm::distance(p0, p1) > CUTOFF_DISTANCE) {
                         continue;
                     }
                     if (!endIndex.has_value() || points.InFirstHalf(*endIndex - index)) {
@@ -154,7 +159,7 @@ void River::OnUpdate(float dt)
         glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
         float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
         float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
-        R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve;
+        R_0[i] = glm::tanh(curve / MAX_LOCAL_CURVE) * MAX_LOCAL_CURVE;
     }
     LoopVector<glm::vec2> newPoints;
     migration = {};
@@ -173,7 +178,15 @@ void River::OnUpdate(float dt)
         UpdateR_0(i);
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        auto newPoint = points[i] + normals[i] * R_1;
+        auto newPoint = points[i] + normals[i] * R_1 * dt * RIVER_UPDATE_RATE;
+        assert(!glm::any(glm::isnan(newPoint)));
+        auto valleyDistance = glm::length(newPoint);
+        if (valleyDistance > radius + VALLEY_EXTENT) {
+            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius - VALLEY_EXTENT) * VALLEY_FORCE;
+        }
+        else if (valleyDistance < radius - VALLEY_EXTENT) {
+            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius + VALLEY_EXTENT) * VALLEY_FORCE;
+        }
         if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
             newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
             migration.push_back(glm::mix(migration.back(), R_1, 0.5f));

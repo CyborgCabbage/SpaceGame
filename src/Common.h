@@ -1,6 +1,9 @@
 #pragma once 
 #include <glm/vec3.hpp>
 
+constexpr glm::vec3 FORWARD(1.0f, 0.0f, 0.0f);
+constexpr glm::vec3 RIGHT(0.0f, 1.0f, 0.0f);
+constexpr glm::vec3 UP(0.0f, 0.0f, 1.0f);
 constexpr float TAU = 6.28318530718;
 
 struct alignas(16) Vertex {

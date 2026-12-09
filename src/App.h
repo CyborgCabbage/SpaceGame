@@ -31,7 +31,9 @@ private:
     std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> device;
     SDL_GPUGraphicsPipeline* graphicsPipeline;
     Uint64 worldTime;
-    River river;
+    River river0;
+    River river1;
+    River river2;
     Camera camera;
     float averageMsPerFrame;
 

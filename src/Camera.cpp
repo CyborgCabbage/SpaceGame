@@ -3,11 +3,12 @@
 #include <span>
 #include <glm/gtc/quaternion.hpp>
 #include "Common.h"
+#include <SDL3/SDL_mouse.h>
 
-constexpr glm::vec3 FORWARD(1.0f, 0.0f, 0.0f);
-constexpr glm::vec3 RIGHT(0.0f, 1.0f, 0.0f);
-constexpr glm::vec3 UP(0.0f, 0.0f, 1.0f);
+
 constexpr float MOVESPEED = 10.0f;
+constexpr float MOUSE_SENSITIVITY = 0.002f;
+
 Camera::Camera() :
 	position(-2, 0, 0.5),
 	rotation(0, 0, 0),
@@ -47,21 +48,10 @@ void Camera::OnUpdate(float dt)
 	};
 	position += conversion * dir * dt * MOVESPEED;
 	// Camera
-	glm::vec2 rot(0, 0);
-	if (pressed[SDL_SCANCODE_K]) {
-		rot.x += 1;
-	}
-	if (pressed[SDL_SCANCODE_I]) {
-		rot.x -= 1;
-	}
-	if (pressed[SDL_SCANCODE_L]) {
-		rot.y += 1;
-	}
-	if (pressed[SDL_SCANCODE_J]) {
-		rot.y -= 1;
-	}
-	rotation.x = glm::clamp(rotation.x + rot.x * dt, -TAU / 4.0f * 0.999f, TAU / 4.0f * 0.999f);
-	rotation.y += rot.y * dt;
+	glm::vec2 mouseRel(0, 0);
+	SDL_GetRelativeMouseState(&mouseRel.x, &mouseRel.y);
+	rotation.x = glm::clamp(rotation.x + mouseRel.y * MOUSE_SENSITIVITY, -TAU / 4.0f * 0.999f, TAU / 4.0f * 0.999f);
+	rotation.y += mouseRel.x * MOUSE_SENSITIVITY;
 }
 
 glm::mat4 Camera::GetViewProjectionMatrix() const
