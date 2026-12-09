@@ -407,8 +407,6 @@ SDL_AppResult App::OnUpdate(float dt) {
     constexpr float Ω = -1;
     constexpr float Γ = 2.5;
     constexpr float maxLocalCurve = 0.1f;
-    float channelLength = 0.0f;
-    float downValleyLength = 0.0f;
     float cutoffDistance = W;
     float splitDistance = W * 1.5f;
     // Merge points
@@ -496,10 +494,7 @@ SDL_AppResult App::OnUpdate(float dt) {
         float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
         float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
         R_0[i] = glm::tanh(curve / maxLocalCurve) * maxLocalCurve;
-        channelLength += glm::length(v1);
-        downValleyLength = std::max(downValleyLength, points[i].x);
     }
-    double sinuosity = channelLength / downValleyLength;
     LoopVector<glm::vec2> newPoints;
     migration = {};
     double sumR_0 = 0.0f;
@@ -517,7 +512,6 @@ SDL_AppResult App::OnUpdate(float dt) {
         UpdateR_0(i);
         float globalMigration = sumR_0 * α;
         float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        //R_1 *= std::pow(sinuosity, - 2 / 3 );
         auto newPoint = points[i] + normals[i] * R_1;
         if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
             newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
