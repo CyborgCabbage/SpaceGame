@@ -3,7 +3,7 @@ project(SpaceGame)
 
 set(CMAKE_CXX_STANDARD 23)
 
-add_compile_definitions(GLM_ENABLE_EXPERIMENTAL GLM_FORCE_LEFT_HANDED GLM_FORCE_DEPTH_ZERO_TO_ONE)
+add_compile_definitions(GLM_ENABLE_EXPERIMENTAL GLM_FORCE_LEFT_HANDED GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
 
 add_executable(${PROJECT_NAME} src/main.cpp
         src/App.cpp

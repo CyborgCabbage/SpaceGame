@@ -200,14 +200,14 @@ void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)
         dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
         dir = glm::normalize(dir);
         glm::vec2 normal(dir.y, -dir.x);
-        auto leftPoint = points[i] + normal * 2.0f;
+        auto leftPoint = points[i] + normal;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 } * 0.002f,
+            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 },
             .color = color,
         });
-        auto rightPoint = points[i] - normal * 2.0f;
+        auto rightPoint = points[i] - normal;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 } * 0.002f,
+            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 },
             .color = color,
         });
     }

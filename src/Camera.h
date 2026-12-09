@@ -7,7 +7,7 @@ public:
 	Camera();
 	void OnUpdate(float dt);
 	glm::vec3 position;
-	glm::quat rotation;
+	glm::vec3 rotation;
 	float aspectRatio;
 	glm::mat4 GetViewProjectionMatrix() const;
 };
