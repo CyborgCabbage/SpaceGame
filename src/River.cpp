@@ -76,7 +76,7 @@ void River::OnUpdate(float dt)
     ε = -2 / 3
     R_1' = R_1 * μ^ε
     */
-    // Merge points
+    // Cutoff
     if (CUTOFF_ENABLED) {
         ApplyCutoff();
     }
