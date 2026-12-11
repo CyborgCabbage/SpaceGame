@@ -15,6 +15,7 @@
 constexpr float RIVER_UPDATE_RATE = 20.0f;
 constexpr float VALLEY_EXTENT = 15.0f;
 constexpr float VALLEY_FORCE = 0.01f;
+constexpr float ISLAND_CONTRACTION_SPEED = 50.0f;
 
 constexpr float W = 2.0f;
 constexpr float α = 0.69f * W / 4.0f;
@@ -32,7 +33,7 @@ River::River(float radius, glm::vec3 normal, bool constrained) : radius(radius),
     points.reserve(pointCount);
     for (size_t i = 0; i < pointCount; i++) {
         float angle = i * TAU / pointCount;
-        points.push_back(rot * glm::vec3{ pointCount * sin(angle), pointCount * cos(angle), i == 0 });
+        points.push_back(rot * glm::vec3{ radius * sin(angle), radius * cos(angle), i == 0 });
     }
 }
 
@@ -77,6 +78,10 @@ void River::OnUpdate(float dt)
     ε = -2 / 3
     R_1' = R_1 * μ^ε
     */
+    // Pausing
+    if (SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_0]) {
+        return;
+    }
     // Cutoff
     if (CUTOFF_ENABLED) {
         ApplyCutoff();
@@ -195,50 +200,113 @@ void River::ApplyCutoff()
         // Disjoint Cutoff
         else {
             // Disjoint to end
-            spans.push_back({ i, points.size() - 1 });
-            // Check if first span overlaps or not
-            if (spans[0].first < *endIndex) {//[0] is safe because we just pushed back
-                // Extend first to cover whole range
-                spans[0].first = 0;
-            }
-            else {
-                // Insert other half of disjoint at beginning so the erase loop works properly
-                spans.insert(spans.begin(), { 0, *endIndex });
+            spans.push_back({ i, points.size() });
+            if (*endIndex > 0) {
+                // Check if first span overlaps or not
+                if (spans[0].first < *endIndex) {//[0] is safe because we just pushed back
+                    // Extend first to cover whole range
+                    spans[0].first = 0;
+                }
+                else {
+                    // Insert other half of disjoint at beginning so the erase loop works properly
+                    spans.insert(spans.begin(), { 0, *endIndex });
+                }
             }
             break;
         }
     }
     for (Sint32 i = spans.size() - 1; i >= 0; i--) {
+        islands.push_back(RiverIsland{
+            .points = std::vector<glm::vec3>(points.begin() + spans[i].first, points.begin() + spans[i].second),
+            .contraction = 0,
+        });
+        assert(islands.back().points.size() > 0);
         points.erase(points.begin() + spans[i].first, points.begin() + spans[i].second);
     }
 }
 
 void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)
 {
+    std::vector<Vertex> vertices;
+    std::vector<SDL_GPUIndirectDrawCommand> indirectData;
     // Create river mesh
+    indirectData.push_back(SDL_GPUIndirectDrawCommand{
+        .num_vertices = (Uint32)points.size() + 1,
+        .num_instances = 1,
+        .first_vertex = 0,
+        .first_instance = 0,
+    });
     for (Uint32 i = 0; i < points.size(); i++) {
         vertices.push_back(Vertex{
             .pos = points[i],
-            .color = (glm::clamp(migration[i], -1.0f, 1.0f) + 1.0f) * 0.5f,
+            .color = (glm::clamp(migration[i] * 10.0f, -1.0f, 1.0f) + 1.0f) * 0.5f,
         });
     }
-    // Connect end to beginning
-    vertices.push_back(vertices[0]);
+    vertices.push_back(vertices[0]);// Connect end to beginning
+    // Islands
+    for (auto& island : islands) {
+        island.contraction += dt * ISLAND_CONTRACTION_SPEED;
+    }
+    std::erase_if(islands, [](const RiverIsland& island) {return (Sint32)island.points.size() - (Sint32)island.contraction * 2 <= 2; });
+    for (auto& island : islands) {
+        Uint32 c = (Uint32)island.contraction;
+        indirectData.push_back(SDL_GPUIndirectDrawCommand{
+            .num_vertices = (Uint32)island.points.size() - 2 * c,
+            .num_instances = 1,
+            .first_vertex = (Uint32)vertices.size(),
+            .first_instance = 0,
+        });
+        for (Uint32 i = c; i < island.points.size() - c; i++) {
+            vertices.push_back(Vertex{
+                .pos = island.points[i],
+                .color = glm::vec3(0.5, 0.5, 0.5),
+            });
+        }
+    }
+    vertexBuffers = CreateAndFillBuffer(device, pass, std::as_bytes(std::span(vertices)), SDL_GPU_BUFFERUSAGE_VERTEX);
+    vertexBuffers.count = vertices.size();
+    indirectBuffers = CreateAndFillBuffer(device, pass, std::as_bytes(std::span(indirectData)), SDL_GPU_BUFFERUSAGE_INDIRECT);
+    indirectBuffers.count = indirectData.size();
+}
 
-    Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
-    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
-        .usage = SDL_GPU_BUFFERUSAGE_VERTEX,
-        .size = bytes
+void River::OnRenderOpaque(float dt, SDL_GPUDevice* device, SDL_GPURenderPass* pass)
+{
+    std::array<SDL_GPUBufferBinding, 1> binding{
+        SDL_GPUBufferBinding{
+            .buffer = vertexBuffers.buffer,
+            .offset = 0,
+        }
     };
-    vertexBuffer = SDL_CreateGPUBuffer(device, &vertexBufferCreateInfo);
-    // Create transfer buffer
+    SDL_BindGPUVertexBuffers(pass, 0, binding.data(), binding.size());
+    SDL_DrawGPUPrimitivesIndirect(pass, indirectBuffers.buffer, 0, indirectBuffers.count);
+}
+
+void River::OnRenderEnd(float dt, SDL_GPUDevice* device)
+{
+    SDL_ReleaseGPUTransferBuffer(device, vertexBuffers.transfer);
+    SDL_ReleaseGPUBuffer(device, vertexBuffers.buffer);
+    SDL_ReleaseGPUTransferBuffer(device, indirectBuffers.transfer);
+    SDL_ReleaseGPUBuffer(device, indirectBuffers.buffer);
+}
+
+BufferPair River::CreateAndFillBuffer(SDL_GPUDevice* device, SDL_GPUCopyPass* pass, std::span<const std::byte> data, SDL_GPUBufferUsageFlags usage)
+{
+    // We assume this is true
+    Uint32 bytes = (Uint32)data.size_bytes();
+    // Create Vertex buffer
+    SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
+        .usage = usage,
+        .size = bytes,
+    };
+    SDL_GPUBuffer* buffer = SDL_CreateGPUBuffer(device, &vertexBufferCreateInfo);
+    // Create vertex transfer buffer
     SDL_GPUTransferBufferCreateInfo transferBufferCreateInfo{
         .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
         .size = bytes
     };
-    transferBuffer = SDL_CreateGPUTransferBuffer(device, &transferBufferCreateInfo);
+    SDL_GPUTransferBuffer* transferBuffer = SDL_CreateGPUTransferBuffer(device, &transferBufferCreateInfo);
     void* transferDataPtr = SDL_MapGPUTransferBuffer(device, transferBuffer, false);
-    std::memcpy(transferDataPtr, vertices.data(), sizeof(Vertex) * vertices.size());
+    std::memcpy(transferDataPtr, data.data(), bytes);
     SDL_UnmapGPUTransferBuffer(device, transferBuffer);
     // Copy Pass
     SDL_GPUTransferBufferLocation source{
@@ -246,7 +314,7 @@ void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)
         .offset = 0,
     };
     SDL_GPUBufferRegion destination{
-        .buffer = vertexBuffer,
+        .buffer = buffer,
         .offset = 0,
         .size = bytes
     };
@@ -256,23 +324,8 @@ void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)
         &destination,
         false
     );
-}
-
-void River::OnRenderOpaque(float dt, SDL_GPUDevice* device, SDL_GPURenderPass* pass)
-{
-    std::array<SDL_GPUBufferBinding, 1> binding{
-        SDL_GPUBufferBinding{
-            .buffer = vertexBuffer,
-            .offset = 0,
-        }
+    return {
+        .buffer = buffer,
+        .transfer = transferBuffer,
     };
-    SDL_BindGPUVertexBuffers(pass, 0, binding.data(), binding.size());
-    SDL_DrawGPUPrimitives(pass, vertices.size(), 1, 0, 0);
-}
-
-void River::OnRenderEnd(float dt, SDL_GPUDevice* device)
-{
-    SDL_ReleaseGPUTransferBuffer(device, transferBuffer);
-    SDL_ReleaseGPUBuffer(device, vertexBuffer);
-    vertices.clear();
 }
