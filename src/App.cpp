@@ -192,7 +192,7 @@ SDL_AppResult App::Init() {
             .vertex_attributes = vertexAttributes.data(),
             .num_vertex_attributes = (Uint32)vertexAttributes.size(),
         },
-        .primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP,
+        .primitive_type = SDL_GPU_PRIMITIVETYPE_LINESTRIP,
         .rasterizer_state = SDL_GPURasterizerState{
             .fill_mode = SDL_GPU_FILLMODE_FILL,
             .cull_mode = SDL_GPU_CULLMODE_NONE,//TODO: Change to backface

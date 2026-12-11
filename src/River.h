@@ -21,8 +21,8 @@ private:
     float radius;
     glm::vec3 normal;
     bool constrained;
-	LoopVector<glm::vec2> points;
-	std::vector<float> migration;
+	LoopVector<glm::vec3> points;
+	std::vector<glm::vec3> migration;
     // Single frame
     std::vector<Vertex> vertices;
     SDL_GPUBuffer* vertexBuffer;

@@ -10,8 +10,9 @@
 #include <glm/gtx/perpendicular.hpp>
 #include <glm/gtx/string_cast.hpp>
 #include <glm/gtx/hash.hpp>
+#include <SDL3/SDL_keyboard.h>
 
-constexpr float RIVER_UPDATE_RATE = 100.0f;
+constexpr float RIVER_UPDATE_RATE = 20.0f;
 constexpr float VALLEY_EXTENT = 15.0f;
 constexpr float VALLEY_FORCE = 0.01f;
 
@@ -27,11 +28,11 @@ float SPLIT_DISTANCE = W * 1.5f;
 River::River(float radius, glm::vec3 normal, bool constrained) : radius(radius), normal(normal), constrained(constrained) {
     auto rot = glm::quatLookAt(normal, UP);
     int pointCount = radius * TAU / W;
-    migration = std::vector(pointCount, 0.0f);
+    migration = std::vector(pointCount, glm::vec3(0, 0, 0));
     points.reserve(pointCount);
     for (size_t i = 0; i < pointCount; i++) {
         float angle = i * TAU / pointCount;
-        points.push_back(rot * glm::vec3{ pointCount * sin(angle), pointCount * cos(angle), 0.0f });
+        points.push_back(rot * glm::vec3{ pointCount * sin(angle), pointCount * cos(angle), i == 0 });
     }
 }
 
@@ -80,42 +81,42 @@ void River::OnUpdate(float dt)
     if (CUTOFF_ENABLED) {
         ApplyCutoff();
     }
-    // Normals
-    std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
+    // Vertex Values
+    LoopVector<glm::vec3> heading;
+    heading.resize(points.size(), glm::zero<glm::vec3>());
+    std::vector<glm::vec3> R_0(points.size(), glm::vec3(0,0,0));
     for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 dir{};
-        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
-        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
-        dir = glm::normalize(dir);
-        normals[i] = glm::vec2(dir.y, -dir.x);
-    }
-    // Local curvature and sinuosity
-    std::vector<double> R_0(points.size(), 0.0f);
-    for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 v1 = points.LookUp(i) - points.LookUp(i - 1);
-        glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
-        float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
+        glm::vec3 v1 = points.LookUp(i) - points.LookUp(i - 1);
+        glm::vec3 v2 = points.LookUp(i + 1) - points.LookUp(i);
+        glm::vec3 normal = glm::normalize(glm::normalize(v1) - glm::normalize(v2));
+        heading[i] = glm::normalize(glm::normalize(v1) + glm::normalize(v2));
+        float angle = glm::angle(glm::normalize(v1), glm::normalize(v2));
         float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
-        R_0[i] = glm::tanh(curve / MAX_LOCAL_CURVE) * MAX_LOCAL_CURVE;
+        R_0[i] = glm::tanh(curve / MAX_LOCAL_CURVE) * MAX_LOCAL_CURVE * normal;
+        if(glm::any(glm::isnan(R_0[i]))) {
+            R_0[i] = glm::vec3(0, 0, 0);
+        }
     }
-    LoopVector<glm::vec2> newPoints;
+    LoopVector<glm::vec3> newPoints;
     migration = {};
-    double sumR_0 = 0.0f;
+    glm::vec3 sumR_0 = {0.0f, 0.0f, 0.0f};
     auto UpdateR_0 = [&](int i) {
         auto v = points.LookUp(i) - points.LookUp(i - 1);
         double span = glm::length(v);
         sumR_0 *= std::exp(-α * span);
+        glm::quat rotation = glm::rotation(heading.LookUp(i - 1), heading.LookUp(i));
+        sumR_0 = glm::rotate(rotation, sumR_0);
         sumR_0 += R_0[i];
-        };
+        assert(!glm::any(glm::isnan(sumR_0)));
+    };
     // Loop once to prime sumR_0 (PERF: Could probably only loop a bit of it)
     for (Uint32 i = 0; i < points.size(); i++) {
         UpdateR_0(i);
     }
     for (Uint32 i = 0; i < points.size(); i++) {
         UpdateR_0(i);
-        float globalMigration = sumR_0 * α;
-        float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        auto newPoint = points[i] + normals[i] * R_1 * dt * RIVER_UPDATE_RATE;
+        glm::vec3 R_1 = Ω * R_0[i] + Γ * sumR_0 * α;
+        auto newPoint = points[i] + R_1 * dt * RIVER_UPDATE_RATE;
         assert(!glm::any(glm::isnan(newPoint)));
         auto valleyDistance = glm::length(newPoint);
         if (valleyDistance > radius + VALLEY_EXTENT) {
@@ -141,9 +142,9 @@ void River::OnUpdate(float dt)
 
 void River::ApplyCutoff()
 {
-    std::unordered_map<glm::ivec2, std::vector<Uint32>> collisionGrid;
+    std::unordered_map<glm::ivec3, std::vector<Uint32>> collisionGrid;
     for (Uint32 i = 0; i < points.size(); i++) {
-        auto coord = glm::ivec2(glm::floor(points[i] / CUTOFF_DISTANCE));
+        auto coord = glm::ivec3(glm::floor(points[i] / CUTOFF_DISTANCE));
         collisionGrid[coord].push_back(i);
     }
     std::vector<std::pair<Uint32, Uint32>> spans;
@@ -158,23 +159,25 @@ void River::ApplyCutoff()
             }
         }
         std::optional<Uint32> endIndex;
-        auto coord = glm::ivec2(glm::floor(p0 / CUTOFF_DISTANCE));
+        auto coord = glm::ivec3(glm::floor(p0 / CUTOFF_DISTANCE));
         for (Sint32 x : { coord.x - 1, coord.x, coord.x + 1}) {
             for (Sint32 y : { coord.y - 1, coord.y, coord.y + 1}) {
-                auto it = collisionGrid.find({ x,  y });
-                if (it == collisionGrid.end()) {
-                    continue;
-                }
-                for (Uint32 index : it->second) {
-                    auto p1 = points[index];
-                    if (!points.IndexInRange(minIndex, maxIndex, index)) {
+                for (Sint32 z : { coord.z - 1, coord.z, coord.z + 1}) {
+                    auto it = collisionGrid.find({ x,  y, z });
+                    if (it == collisionGrid.end()) {
                         continue;
                     }
-                    if (glm::distance(p0, p1) > CUTOFF_DISTANCE) {
-                        continue;
-                    }
-                    if (!endIndex.has_value() || points.InFirstHalf(*endIndex - index)) {
-                        endIndex = index;
+                    for (Uint32 index : it->second) {
+                        auto p1 = points[index];
+                        if (!points.IndexInRange(minIndex, maxIndex, index)) {
+                            continue;
+                        }
+                        if (glm::distance(p0, p1) > CUTOFF_DISTANCE) {
+                            continue;
+                        }
+                        if (!endIndex.has_value() || points.InFirstHalf(*endIndex - index)) {
+                            endIndex = index;
+                        }
                     }
                 }
             }
@@ -214,27 +217,13 @@ void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)
 {
     // Create river mesh
     for (Uint32 i = 0; i < points.size(); i++) {
-        auto color = migration[i] > 0.0f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
-        color = glm::mix(glm::vec3(0, 0, 0), color, glm::clamp(glm::abs(migration[i]) * 10.0f, 0.0f, 1.0f));
-        glm::vec2 dir{};
-        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
-        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
-        dir = glm::normalize(dir);
-        glm::vec2 normal(dir.y, -dir.x);
-        auto leftPoint = points[i] + normal;
         vertices.push_back(Vertex{
-            .pos = glm::vec3{ leftPoint.x, leftPoint.y, 0 },
-            .color = color,
-        });
-        auto rightPoint = points[i] - normal;
-        vertices.push_back(Vertex{
-            .pos = glm::vec3{ rightPoint.x, rightPoint.y, 0 },
-            .color = color,
+            .pos = points[i],
+            .color = (glm::clamp(migration[i], -1.0f, 1.0f) + 1.0f) * 0.5f,
         });
     }
     // Connect end to beginning
     vertices.push_back(vertices[0]);
-    vertices.push_back(vertices[1]);
 
     Uint32 bytes = static_cast<Uint32>(sizeof(Vertex) * vertices.size());
     SDL_GPUBufferCreateInfo vertexBufferCreateInfo{
