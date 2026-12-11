@@ -20,6 +20,7 @@ constexpr float α = 0.69f * W / 4.0f;
 constexpr float Ω = -0.8;
 constexpr float Γ = 2.5;
 constexpr float MAX_LOCAL_CURVE = 0.1f;
+bool CUTOFF_ENABLED = true;
 float CUTOFF_DISTANCE = W;
 float SPLIT_DISTANCE = W * 1.5f;
 
@@ -76,6 +77,70 @@ void River::OnUpdate(float dt)
     R_1' = R_1 * μ^ε
     */
     // Merge points
+    if (CUTOFF_ENABLED) {
+        ApplyCutoff();
+    }
+    // Normals
+    std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
+    for (Uint32 i = 0; i < points.size(); i++) {
+        glm::vec2 dir{};
+        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
+        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
+        dir = glm::normalize(dir);
+        normals[i] = glm::vec2(dir.y, -dir.x);
+    }
+    // Local curvature and sinuosity
+    std::vector<double> R_0(points.size(), 0.0f);
+    for (Uint32 i = 0; i < points.size(); i++) {
+        glm::vec2 v1 = points.LookUp(i) - points.LookUp(i - 1);
+        glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
+        float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
+        float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
+        R_0[i] = glm::tanh(curve / MAX_LOCAL_CURVE) * MAX_LOCAL_CURVE;
+    }
+    LoopVector<glm::vec2> newPoints;
+    migration = {};
+    double sumR_0 = 0.0f;
+    auto UpdateR_0 = [&](int i) {
+        auto v = points.LookUp(i) - points.LookUp(i - 1);
+        double span = glm::length(v);
+        sumR_0 *= std::exp(-α * span);
+        sumR_0 += R_0[i];
+        };
+    // Loop once to prime sumR_0 (PERF: Could probably only loop a bit of it)
+    for (Uint32 i = 0; i < points.size(); i++) {
+        UpdateR_0(i);
+    }
+    for (Uint32 i = 0; i < points.size(); i++) {
+        UpdateR_0(i);
+        float globalMigration = sumR_0 * α;
+        float R_1 = Ω * R_0[i] + Γ * globalMigration;
+        auto newPoint = points[i] + normals[i] * R_1 * dt * RIVER_UPDATE_RATE;
+        assert(!glm::any(glm::isnan(newPoint)));
+        auto valleyDistance = glm::length(newPoint);
+        if (valleyDistance > radius + VALLEY_EXTENT) {
+            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius - VALLEY_EXTENT) * VALLEY_FORCE;
+        }
+        else if (valleyDistance < radius - VALLEY_EXTENT) {
+            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius + VALLEY_EXTENT) * VALLEY_FORCE;
+        }
+        if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
+            newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
+            migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
+        }
+        newPoints.push_back(newPoint);
+        migration.push_back(R_1);
+    }
+    // Maybe need to add an extra point at the end to connect the loop
+    if (glm::distance(newPoints.back(), newPoints.front()) > 1.5f) {
+        newPoints.push_back(glm::mix(newPoints.back(), newPoints.front(), 0.5f));
+        migration.push_back(glm::mix(migration.back(), migration.front(), 0.5f));
+    }
+    points = newPoints;
+}
+
+void River::ApplyCutoff()
+{
     std::unordered_map<glm::ivec2, std::vector<Uint32>> collisionGrid;
     for (Uint32 i = 0; i < points.size(); i++) {
         auto coord = glm::ivec2(glm::floor(points[i] / CUTOFF_DISTANCE));
@@ -143,63 +208,6 @@ void River::OnUpdate(float dt)
     for (Sint32 i = spans.size() - 1; i >= 0; i--) {
         points.erase(points.begin() + spans[i].first, points.begin() + spans[i].second);
     }
-    // Normals
-    std::vector<glm::vec2> normals(points.size(), glm::zero<glm::vec2>());
-    for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 dir{};
-        dir += glm::normalize(points.LookUp(i) - points.LookUp(i - 1));
-        dir += glm::normalize(points.LookUp(i + 1) - points.LookUp(i));
-        dir = glm::normalize(dir);
-        normals[i] = glm::vec2(dir.y, -dir.x);
-    }
-    // Local curvature and sinuosity
-    std::vector<double> R_0(points.size(), 0.0f);
-    for (Uint32 i = 0; i < points.size(); i++) {
-        glm::vec2 v1 = points.LookUp(i) - points.LookUp(i - 1);
-        glm::vec2 v2 = points.LookUp(i + 1) - points.LookUp(i);
-        float angle = glm::orientedAngle(glm::normalize(v1), glm::normalize(v2));
-        float curve = (W * angle) / (glm::length(v1) + glm::length(v2));
-        R_0[i] = glm::tanh(curve / MAX_LOCAL_CURVE) * MAX_LOCAL_CURVE;
-    }
-    LoopVector<glm::vec2> newPoints;
-    migration = {};
-    double sumR_0 = 0.0f;
-    auto UpdateR_0 = [&](int i) {
-        auto v = points.LookUp(i) - points.LookUp(i - 1);
-        double span = glm::length(v);
-        sumR_0 *= std::exp(-α * span);
-        sumR_0 += R_0[i];
-        };
-    // Loop once to prime sumR_0 (PERF: Could probably only loop a bit of it)
-    for (Uint32 i = 0; i < points.size(); i++) {
-        UpdateR_0(i);
-    }
-    for (Uint32 i = 0; i < points.size(); i++) {
-        UpdateR_0(i);
-        float globalMigration = sumR_0 * α;
-        float R_1 = Ω * R_0[i] + Γ * globalMigration;
-        auto newPoint = points[i] + normals[i] * R_1 * dt * RIVER_UPDATE_RATE;
-        assert(!glm::any(glm::isnan(newPoint)));
-        auto valleyDistance = glm::length(newPoint);
-        if (valleyDistance > radius + VALLEY_EXTENT) {
-            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius - VALLEY_EXTENT) * VALLEY_FORCE;
-        }
-        else if (valleyDistance < radius - VALLEY_EXTENT) {
-            newPoint -= glm::normalize(newPoint) * (valleyDistance - radius + VALLEY_EXTENT) * VALLEY_FORCE;
-        }
-        if (i > 0 && glm::distance(newPoints.back(), newPoint) > 1.5f) {
-            newPoints.push_back(glm::mix(newPoints.back(), newPoint, 0.5f));
-            migration.push_back(glm::mix(migration.back(), R_1, 0.5f));
-        }
-        newPoints.push_back(newPoint);
-        migration.push_back(R_1);
-    }
-    // Maybe need to add an extra point at the end to connect the loop
-    if (glm::distance(newPoints.back(), newPoints.front()) > 1.5f) {
-        newPoints.push_back(glm::mix(newPoints.back(), newPoints.front(), 0.5f));
-        migration.push_back(glm::mix(migration.back(), migration.front(), 0.5f));
-    }
-    points = newPoints;
 }
 
 void River::OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass)

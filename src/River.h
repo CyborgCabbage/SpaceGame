@@ -13,6 +13,7 @@ class River {
 public:
     River(float _radius, glm::vec3 normal = glm::vec3(0, 0, 1), bool constrained = true);
     void OnUpdate(float dt);
+    void ApplyCutoff();
     void OnRenderCopy(float dt, SDL_GPUDevice* device, SDL_GPUCopyPass* pass);
     void OnRenderOpaque(float dt, SDL_GPUDevice* device, SDL_GPURenderPass* pass);
     void OnRenderEnd(float dt, SDL_GPUDevice* device);
