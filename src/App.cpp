@@ -70,7 +70,8 @@ App::App(int argc, char **argv):
     window(nullptr, &SDL_DestroyWindow), 
     device(nullptr, &SDL_DestroyGPUDevice),
     graphicsPipeline(nullptr),
-    worldTime(0), 
+    worldTime(0),
+	timeSinceLastUpdate(0),
     averageMsPerFrame(0),
     river0(100.0f),
     river1(200.0f),
@@ -218,13 +219,19 @@ SDL_AppResult App::Init() {
     return SDL_APP_CONTINUE;
 }
 
+constexpr int NS_PER_UPDATE = 1.0f / 60.0f * SDL_NS_PER_SECOND;
+
 SDL_AppResult App::Iterate() {
     auto newWorldTime = SDL_GetTicksNS();
     auto deltaNS = newWorldTime - worldTime;
     worldTime = newWorldTime;
+	timeSinceLastUpdate += deltaNS;
     float dt = deltaNS / (float) SDL_NS_PER_SECOND;
-    if (const auto result = OnUpdate(dt); result != SDL_APP_CONTINUE)
-        return result;
+    while (timeSinceLastUpdate > NS_PER_UPDATE) {
+        timeSinceLastUpdate -= NS_PER_UPDATE;
+        if (const auto result = OnUpdate(NS_PER_UPDATE / (float)SDL_NS_PER_SECOND); result != SDL_APP_CONTINUE)
+            return result;
+    }
     if (const auto result = OnRender(dt); result != SDL_APP_CONTINUE)
         return result;
     return SDL_APP_CONTINUE;
@@ -298,13 +305,13 @@ SDL_AppResult App::OnRender(float dt) {
     river0.OnRenderEnd(dt, device.get());
     river1.OnRenderEnd(dt, device.get());
     river2.OnRenderEnd(dt, device.get());
+    float factor = std::exp(-2.5f * dt);
+    averageMsPerFrame = (1 - factor) * dt + factor * averageMsPerFrame;
+    std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
     return SDL_APP_CONTINUE;
 }
 
 SDL_AppResult App::OnUpdate(float dt) {
-    float factor = std::exp(-2.5f * dt);
-    averageMsPerFrame = (1 - factor) * dt + factor * averageMsPerFrame;
-    std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
     camera.OnUpdate(dt);
     river0.OnUpdate(dt);
     river1.OnUpdate(dt);

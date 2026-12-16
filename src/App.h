@@ -31,6 +31,7 @@ private:
     std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> device;
     SDL_GPUGraphicsPipeline* graphicsPipeline;
     Uint64 worldTime;
+    Uint64 timeSinceLastUpdate;
     River river0;
     River river1;
     River river2;
