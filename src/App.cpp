@@ -307,7 +307,7 @@ SDL_AppResult App::OnRender(float dt) {
     river2.OnRenderEnd(dt, device.get());
     float factor = std::exp(-2.5f * dt);
     averageMsPerFrame = (1 - factor) * dt + factor * averageMsPerFrame;
-    std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
+    //std::println("MS: {:4.0f}", averageMsPerFrame * 1000.0f);
     return SDL_APP_CONTINUE;
 }
 
