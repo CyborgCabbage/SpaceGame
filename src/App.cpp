@@ -139,10 +139,10 @@ SDL_AppResult App::Init() {
         return SDL_APP_FAILURE;
     }
 
-    SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_IMMEDIATE;
+    SDL_GPUPresentMode presentMode = SDL_GPU_PRESENTMODE_VSYNC;
 
-    //if (SDL_WindowSupportsGPUPresentMode(device.get(), window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
-    //    presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
+    if (SDL_WindowSupportsGPUPresentMode(device.get(), window.get(), SDL_GPU_PRESENTMODE_MAILBOX))
+        presentMode = SDL_GPU_PRESENTMODE_MAILBOX;
 
     SDL_SetGPUSwapchainParameters(device.get(), window.get(), SDL_GPU_SWAPCHAINCOMPOSITION_SDR, presentMode);
     
