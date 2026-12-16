@@ -13,7 +13,7 @@ struct alignas(16) Vertex {
     float pad1;
 };
 
-static int Wrap(int index, int n)
+constexpr int Wrap(int index, int n)
 {
     return ((index % n) + n) % n;
 }

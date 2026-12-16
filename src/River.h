@@ -33,6 +33,7 @@ public:
     void OnRenderEnd(float dt, SDL_GPUDevice* device);
 private:
     static BufferPair CreateAndFillBuffer(SDL_GPUDevice* device, SDL_GPUCopyPass* pass, std::span<const std::byte> data, SDL_GPUBufferUsageFlags usage);
+    void Simulate(float dt);
     float radius;
     glm::vec3 normal;
     bool constrained;
