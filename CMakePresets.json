@@ -29,7 +29,7 @@
       "name": "msvc-release",
       "displayName": "MSVC Release",
       "inherits": "msvc-debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     },
     {
       "name": "clang-debug",
@@ -50,7 +50,7 @@
       "name": "clang-release",
       "displayName": "Clang Release",
       "inherits": "clang-debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "RelWithDebInfo" }
     }
   ]
 }
